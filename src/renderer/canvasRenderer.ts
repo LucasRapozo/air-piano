@@ -1,4 +1,4 @@
-import type { DoublePinchGestureState, FingerSnapshot } from '@/core/gestures';
+import type { DoublePinchGestureState, FingerSnapshot, HandLandmarksInput } from '@/core/gestures';
 import { getKeyScaleRole, type KeyScaleRole, type ScaleChromaInfo } from '@/core/music';
 import type { PianoBox, PianoKey } from '@/core/piano';
 import { PIANO_THEMES, type PianoThemePalette } from './themes';
@@ -42,6 +42,30 @@ export interface MenuConfirmPulse {
   expiresAtMs: number;
 }
 
+export const HAND_SKELETON_CONNECTIONS: readonly (readonly [number, number])[] = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 4],
+  [0, 5],
+  [5, 6],
+  [6, 7],
+  [7, 8],
+  [5, 9],
+  [9, 10],
+  [10, 11],
+  [11, 12],
+  [9, 13],
+  [13, 14],
+  [14, 15],
+  [15, 16],
+  [13, 17],
+  [0, 17],
+  [17, 18],
+  [18, 19],
+  [19, 20],
+];
+
 export interface RenderFrameOptions {
   width: number;
   height: number;
@@ -51,6 +75,8 @@ export interface RenderFrameOptions {
   projection: VideoProjection;
   pianoBox: PianoBox;
   keys: readonly PianoKey[];
+  hands?: readonly HandLandmarksInput[];
+  showHandSkeleton?: boolean;
   fingers: readonly FingerSnapshot[];
   activeKeyUntil: ReadonlyMap<string, number>;
   fingerPulseUntil: ReadonlyMap<string, number>;
@@ -268,6 +294,47 @@ function drawKeyboardLayer(
   }
 }
 
+function drawHandSkeletonLayer(
+  ctx: CanvasRenderingContext2D,
+  hands: readonly HandLandmarksInput[],
+  width: number,
+  height: number,
+  theme: PianoThemePalette,
+): void {
+  if (hands.length === 0) {
+    return;
+  }
+
+  ctx.save();
+  ctx.lineWidth = 1.5;
+
+  for (const hand of hands) {
+    ctx.strokeStyle = theme.fingerHover;
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    for (const [startIdx, endIdx] of HAND_SKELETON_CONNECTIONS) {
+      const start = hand.landmarks[startIdx];
+      const end = hand.landmarks[endIdx];
+      if (!start || !end) {
+        continue;
+      }
+      ctx.moveTo(start.x * width, start.y * height);
+      ctx.lineTo(end.x * width, end.y * height);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.globalAlpha = 0.4;
+    for (const landmark of hand.landmarks) {
+      ctx.beginPath();
+      ctx.arc(landmark.x * width, landmark.y * height, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawFingerMarkersLayer(
   ctx: CanvasRenderingContext2D,
   fingers: readonly FingerSnapshot[],
@@ -477,6 +544,8 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     projection,
     pianoBox,
     keys,
+    hands = [],
+    showHandSkeleton = false,
     fingers,
     activeKeyUntil,
     fingerPulseUntil,
@@ -494,6 +563,9 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
   drawWebcamLayer(ctx, video, mirrorCamera, flipCameraVertical, projection);
   drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, scaleInfo, nowMs);
   drawSpatialFeedbackLayer(ctx, width, height, pianoBox, spatialGesture, theme);
+  if (showHandSkeleton) {
+    drawHandSkeletonLayer(ctx, hands, width, height, theme);
+  }
   drawFingerMarkersLayer(ctx, fingers, width, height, fingerPulseUntil, theme, nowMs);
   drawMenuCursorLayer(ctx, menuCursor, menuConfirmPulse, theme, nowMs);
 }

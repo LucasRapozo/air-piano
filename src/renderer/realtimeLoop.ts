@@ -7,6 +7,7 @@ import {
   type HandLandmarksInput,
   type MenuBoundsRect,
   type MenuTargetRect,
+  type TouchMode,
 } from '@/core/gestures';
 import { MidiController, type MidiOutputInfo } from '@/core/midi';
 import {
@@ -205,12 +206,14 @@ export class AirPianoLoop {
   private lastInvertKeys: boolean | null = null;
   private lastMirrorCamera: boolean | null = null;
   private lastFlipCameraVertical: boolean | null = null;
+  private lastTouchMode: TouchMode | null = null;
 
   private cachedScaleInfo: ScaleChromaInfo = getScaleChromaSet('C', 'off');
   private lastScaleRoot: ScaleRoot | null = null;
   private lastScaleType: ScaleType | null = null;
   private lastPublishedChord: DetectedChord = { symbol: null, notes: [] };
 
+  private lastProjectedHands: HandLandmarksInput[] = [];
   private lastFingers: FingerSnapshot[] = [];
   private lastSpatialGesture: SpatialGestureVisualState | null = null;
   private lastMenuCursor: MenuCursorVisualState | null = null;
@@ -402,6 +405,7 @@ export class AirPianoLoop {
       usePianoStore.getState().setDetectedChord(this.lastPublishedChord);
     }
 
+    this.lastProjectedHands = [];
     this.lastFingers = [];
     this.lastSpatialGesture = null;
     this.lastMenuCursor = null;
@@ -417,6 +421,7 @@ export class AirPianoLoop {
     this.lastInvertKeys = null;
     this.lastMirrorCamera = null;
     this.lastFlipCameraVertical = null;
+    this.lastTouchMode = null;
     this.lastScaleRoot = null;
     this.lastScaleType = null;
     this.cachedScaleInfo = getScaleChromaSet('C', 'off');
@@ -584,16 +589,22 @@ export class AirPianoLoop {
       (this.lastMirrorCamera !== null && config.mirrorCamera !== this.lastMirrorCamera) ||
       (this.lastFlipCameraVertical !== null &&
         config.flipCameraVertical !== this.lastFlipCameraVertical);
+    const touchModeChanged = this.lastTouchMode !== null && config.touchMode !== this.lastTouchMode;
     this.lastMirrorCamera = config.mirrorCamera;
     this.lastFlipCameraVertical = config.flipCameraVertical;
+    this.lastTouchMode = config.touchMode;
 
     if (orientationChanged) {
       this.touchDetector.reset();
       this.spatialGestureDetector.reset();
       this.menuGestureController.reset();
+      this.lastProjectedHands = [];
       this.lastFingers = [];
       this.lastSpatialGesture = null;
       this.lastMenuCursor = null;
+    } else if (touchModeChanged) {
+      this.touchDetector.reset();
+      this.lastFingers = [];
     }
 
     if (config.pianoBox !== this.lastStorePianoBox) {
@@ -645,6 +656,8 @@ export class AirPianoLoop {
           };
         }),
       }));
+
+      this.lastProjectedHands = projectedHands;
 
       const spatialResult = this.spatialGestureDetector.update(
         projectedHands,
@@ -740,6 +753,7 @@ export class AirPianoLoop {
           this.cachedKeys,
           nowMs,
           config.touchSensitivity,
+          config.touchMode,
         );
         this.lastFingers = touchResult.fingers;
 
@@ -777,6 +791,8 @@ export class AirPianoLoop {
       projection,
       pianoBox: this.activePianoBox,
       keys: this.cachedKeys,
+      hands: this.lastProjectedHands,
+      showHandSkeleton: config.showHandSkeleton,
       fingers: this.lastFingers,
       activeKeyUntil: this.activeKeyUntil,
       fingerPulseUntil: this.fingerPulseUntil,

@@ -1,4 +1,5 @@
 export {
+  HAND_SKELETON_CONNECTIONS,
   computeCoverProjection,
   normalizeCameraPoint,
   projectLandmarkToCanvasNormalized,

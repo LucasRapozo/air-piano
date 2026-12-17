@@ -2,13 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
   SpatialGestureDetector,
+  FINGERTIP_LANDMARK_INDICES,
   TouchDetector,
+  type FingerSnapshot,
   type HandLandmarksInput,
   type LandmarkPoint,
   type NoteTriggerEvent,
 } from '@/core/gestures';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout } from '@/core/piano';
 import {
+  HAND_SKELETON_CONNECTIONS,
   computeCoverProjection,
   normalizeCameraPoint,
   projectLandmarkToCanvasNormalized,
@@ -311,5 +314,118 @@ describe('camera orientation & cover coordinate mapping', () => {
     expect(drawImageIdx).toBeGreaterThan(scaleIdx);
     expect(restoreIdx).toBeGreaterThan(drawImageIdx);
     expect(firstTextIdx).toBeGreaterThan(restoreIdx);
+  });
+
+  it('draws 21-point hand skeleton connections underneath fingertip markers only when showHandSkeleton is enabled', () => {
+    const buildCtx = (callOrder: string[]) =>
+      ({
+        fillStyle: '',
+        strokeStyle: '',
+        globalAlpha: 1,
+        lineWidth: 1,
+        font: '',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        fillRect: vi.fn(),
+        strokeRect: vi.fn(),
+        fillText: vi.fn(),
+        beginPath: vi.fn(),
+        arc: vi.fn((_x: number, _y: number, radius: number) => {
+          callOrder.push(`arc:${radius}`);
+        }),
+        fill: vi.fn(),
+        stroke: vi.fn(() => {
+          callOrder.push('stroke');
+        }),
+        moveTo: vi.fn(() => {
+          callOrder.push('moveTo');
+        }),
+        lineTo: vi.fn(() => {
+          callOrder.push('lineTo');
+        }),
+        setLineDash: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        scale: vi.fn(),
+        drawImage: vi.fn(),
+      }) as unknown as CanvasRenderingContext2D;
+
+    const hand: HandLandmarksInput = {
+      id: 'hand-0',
+      landmarks: Array.from({ length: 21 }, (_, idx) => ({
+        x: 0.2 + (idx % 5) * 0.05,
+        y: 0.3 + Math.floor(idx / 5) * 0.08,
+        z: 0,
+      })),
+    };
+    const finger: FingerSnapshot = {
+      id: `hand-0-${FINGERTIP_LANDMARK_INDICES[1]}`,
+      handId: 'hand-0',
+      landmarkIndex: FINGERTIP_LANDMARK_INDICES[1],
+      x: 0.35,
+      y: 0.4,
+      vyRel: 0,
+      state: 'IDLE',
+      hoveredNote: null,
+      triggeredThisFrame: false,
+    };
+    const keys = buildKeyboardLayout(DEFAULT_PIANO_BOX, {
+      baseOctave: 3,
+      numOctaves: 1,
+      invertKeys: false,
+    });
+    const projection = computeCoverProjection(1280, 720, 1280, 720);
+
+    const hiddenOrder: string[] = [];
+    const hiddenCtx = buildCtx(hiddenOrder);
+    renderFrame(hiddenCtx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      hands: [hand],
+      showHandSkeleton: false,
+      fingers: [finger],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+
+    expect(hiddenCtx.moveTo).not.toHaveBeenCalled();
+    expect(hiddenCtx.lineTo).not.toHaveBeenCalled();
+    expect(hiddenOrder).toContain('arc:11');
+
+    const visibleOrder: string[] = [];
+    const visibleCtx = buildCtx(visibleOrder);
+    renderFrame(visibleCtx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      hands: [hand],
+      showHandSkeleton: true,
+      fingers: [finger],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+
+    expect(HAND_SKELETON_CONNECTIONS).toHaveLength(21);
+    expect(visibleCtx.moveTo).toHaveBeenCalledTimes(HAND_SKELETON_CONNECTIONS.length);
+    expect(visibleCtx.lineTo).toHaveBeenCalledTimes(HAND_SKELETON_CONNECTIONS.length);
+
+    const lastSkeletonMoveIdx = visibleOrder.lastIndexOf('moveTo');
+    const fingerHaloArcIdx = visibleOrder.indexOf('arc:11');
+    expect(lastSkeletonMoveIdx).toBeGreaterThanOrEqual(0);
+    expect(fingerHaloArcIdx).toBeGreaterThan(lastSkeletonMoveIdx);
   });
 });
