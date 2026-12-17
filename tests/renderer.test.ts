@@ -476,7 +476,7 @@ describe('camera orientation & cover coordinate mapping', () => {
       x: 0.45,
       y: 0.65,
       vyRel: 0,
-      state: 'LIFTED',
+      state: 'RESTING',
       armed: true,
       hoveredNote: 'C3',
       triggeredThisFrame: false,

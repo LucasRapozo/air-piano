@@ -1,32 +1,20 @@
-import { hitTestKey, type PianoKey } from '@/core/piano';
+import { clampPianoBox, hitTestKey, type PianoBox, type PianoKey } from '@/core/piano';
 import { OneEuroFilter, Point2DFilter, type OneEuroFilterOptions } from './smoothing';
 
 export const WRIST_LANDMARK_INDEX = 0;
-export const PALM_WRIST_INDEX = 0;
-export const PALM_INDEX_MCP_INDEX = 5;
-export const PALM_PINKY_MCP_INDEX = 17;
 export const FINGERTIP_LANDMARK_INDICES = [4, 8, 12, 16, 20] as const;
 export const DEFAULT_COOLDOWN_MS = 160;
+export const DEFAULT_OVERHEAD_COOLDOWN_MS = 140;
 export const DEFAULT_REARM_VELOCITY = -0.1;
 export const DEFAULT_MAX_DT_SECONDS = 0.15;
-export const DEFAULT_OVERHEAD_LIFT_TIMEOUT_MS = 1500;
-export const DEFAULT_OVERHEAD_RETURN_RATIO = 0.5;
-export const DEFAULT_OVERHEAD_BASELINE_TAU_SECONDS = 1.2;
-export const DEFAULT_OVERHEAD_BASELINE_SETTLE_TAU_SECONDS = 0.25;
-export const OVERHEAD_MIN_LIFT_METERS = 0.01;
-export const OVERHEAD_MAX_LIFT_METERS = 0.025;
-export const OVERHEAD_MIN_TAP_VELOCITY_MPS = 0.06;
-export const OVERHEAD_MAX_TAP_VELOCITY_MPS = 0.24;
+export const OVERHEAD_TRIGGER_LINE_RATIO = 0.6;
+export const OVERHEAD_MIN_HYSTERESIS_RATIO = 0.03;
+export const OVERHEAD_MAX_HYSTERESIS_RATIO = 0.07;
+export const OVERHEAD_RESTING_BOTTOM_MARGIN_RATIO = 0.6;
 
 export type FingertipIndex = (typeof FINGERTIP_LANDMARK_INDICES)[number];
 
 export type TouchMode = 'frontal' | 'overhead';
-
-export interface Vector3D {
-  x: number;
-  y: number;
-  z: number;
-}
 
 export interface LandmarkPoint {
   x: number;
@@ -37,10 +25,22 @@ export interface LandmarkPoint {
 export interface HandLandmarksInput {
   id: string;
   landmarks: readonly LandmarkPoint[];
-  worldLandmarks?: readonly LandmarkPoint[];
 }
 
-export type FingerTouchState = 'IDLE' | 'RESTING' | 'LIFTED' | 'PRESSED' | 'COOLDOWN';
+export type FingerTouchState = 'IDLE' | 'PRESSED' | 'COOLDOWN' | 'OUTSIDE' | 'RESTING' | 'ACTIVE';
+
+export interface OverheadTriggerZone {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+  triggerY: number;
+  rearmY: number;
+  restingBottomY: number;
+  hysteresisRatio: number;
+}
 
 export interface FingerSnapshot {
   id: string;
@@ -71,24 +71,17 @@ export interface TouchUpdateResult {
 
 export interface TouchDetectorOptions {
   cooldownMs?: number;
+  overheadCooldownMs?: number;
   rearmVelocity?: number;
   maxDtSeconds?: number;
-  overheadLiftTimeoutMs?: number;
-  overheadReturnRatio?: number;
   filter?: OneEuroFilterOptions;
-  overheadHeightFilter?: OneEuroFilterOptions;
 }
 
 interface InternalFingerState {
   readonly id: string;
   readonly landmarkIndex: FingertipIndex;
   readonly filter: Point2DFilter;
-  readonly overheadHeightFilter: OneEuroFilter;
   prevY: number;
-  prevOverheadH: number;
-  baselineH: number;
-  peakH: number;
-  liftedAtMs: number;
   state: FingerTouchState;
   activeNote: string | null;
   cooldownUntilMs: number;
@@ -104,154 +97,121 @@ interface InternalHandState {
 }
 
 const MIN_REQUIRED_LANDMARKS = 21;
-const MIN_PALM_CROSS_NORM = 1e-6;
-const DEFAULT_OVERHEAD_HEIGHT_FILTER_OPTIONS: OneEuroFilterOptions = {
-  minCutoff: 3.0,
-  beta: 6.0,
-  dCutoff: 1.5,
-};
 
 function isFinitePoint(point: LandmarkPoint | undefined): point is LandmarkPoint {
   return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
-interface FinitePoint3D {
-  x: number;
-  y: number;
-  z: number;
-}
-
-function isFinitePoint3D(point: LandmarkPoint | undefined): point is FinitePoint3D {
+export function computeOverheadHysteresisRatio(touchSensitivity: number): number {
+  const safeSensitivity = Number.isFinite(touchSensitivity) ? touchSensitivity : 0.35;
+  const t = Math.min(1, Math.max(0, (safeSensitivity - 0.15) / (0.85 - 0.15)));
   return (
-    point !== undefined &&
-    Number.isFinite(point.x) &&
-    Number.isFinite(point.y) &&
-    typeof point.z === 'number' &&
-    Number.isFinite(point.z)
+    OVERHEAD_MIN_HYSTERESIS_RATIO +
+    t * (OVERHEAD_MAX_HYSTERESIS_RATIO - OVERHEAD_MIN_HYSTERESIS_RATIO)
   );
 }
 
-function getFiniteZ(point: LandmarkPoint | undefined): number {
-  return point !== undefined && typeof point.z === 'number' && Number.isFinite(point.z)
-    ? point.z
-    : 0;
-}
-
-function normalizeZero(value: number): number {
-  return value === 0 ? 0 : value;
-}
-
-export function computePalmPlaneNormal(
-  worldLandmarks: readonly LandmarkPoint[] | undefined,
-): Vector3D | null {
-  if (!worldLandmarks || worldLandmarks.length < MIN_REQUIRED_LANDMARKS) {
-    return null;
-  }
-
-  const wrist = worldLandmarks[PALM_WRIST_INDEX];
-  const indexMcp = worldLandmarks[PALM_INDEX_MCP_INDEX];
-  const pinkyMcp = worldLandmarks[PALM_PINKY_MCP_INDEX];
-
-  if (!isFinitePoint3D(wrist) || !isFinitePoint3D(indexMcp) || !isFinitePoint3D(pinkyMcp)) {
-    return null;
-  }
-
-  const ux = indexMcp.x - wrist.x;
-  const uy = indexMcp.y - wrist.y;
-  const uz = indexMcp.z - wrist.z;
-
-  const vx = pinkyMcp.x - wrist.x;
-  const vy = pinkyMcp.y - wrist.y;
-  const vz = pinkyMcp.z - wrist.z;
-
-  const cx = uy * vz - uz * vy;
-  const cy = uz * vx - ux * vz;
-  const cz = ux * vy - uy * vx;
-
-  const len = Math.hypot(cx, cy, cz);
-  if (len < MIN_PALM_CROSS_NORM) {
-    return null;
-  }
-
-  let nx = cx / len;
-  let ny = cy / len;
-  let nz = cz / len;
-
-  // In MediaPipe world coordinates -Z points toward the camera, so orient left/right palms symmetrically
-  if (nz > 0) {
-    nx = -nx;
-    ny = -ny;
-    nz = -nz;
-  }
+function buildOverheadZoneFromBounds(
+  left: number,
+  right: number,
+  top: number,
+  bottom: number,
+  touchSensitivity: number,
+): OverheadTriggerZone {
+  const width = right - left;
+  const height = bottom - top;
+  const hysteresisRatio = computeOverheadHysteresisRatio(touchSensitivity);
+  const triggerY = top + height * OVERHEAD_TRIGGER_LINE_RATIO;
+  const rearmY = triggerY + height * hysteresisRatio;
+  const restingBottomY = bottom + height * OVERHEAD_RESTING_BOTTOM_MARGIN_RATIO;
 
   return {
-    x: normalizeZero(nx),
-    y: normalizeZero(ny),
-    z: normalizeZero(nz),
+    left,
+    right,
+    top,
+    bottom,
+    width,
+    height,
+    triggerY,
+    rearmY,
+    restingBottomY,
+    hysteresisRatio,
   };
 }
 
-export function computeOverheadThresholds(touchSensitivity: number): {
-  liftThreshold: number;
-  tapVelThreshold: number;
-} {
-  const safeSensitivity = Number.isFinite(touchSensitivity) ? touchSensitivity : 0.35;
-  const t = Math.min(1, Math.max(0, (safeSensitivity - 0.15) / (0.85 - 0.15)));
-  return {
-    liftThreshold:
-      OVERHEAD_MIN_LIFT_METERS + t * (OVERHEAD_MAX_LIFT_METERS - OVERHEAD_MIN_LIFT_METERS),
-    tapVelThreshold:
-      OVERHEAD_MIN_TAP_VELOCITY_MPS +
-      t * (OVERHEAD_MAX_TAP_VELOCITY_MPS - OVERHEAD_MIN_TAP_VELOCITY_MPS),
-  };
+export function computeOverheadTriggerZone(
+  box: PianoBox,
+  touchSensitivity: number,
+): OverheadTriggerZone {
+  const clamped = clampPianoBox(box);
+  const left = clamped.cx - clamped.w / 2;
+  const right = clamped.cx + clamped.w / 2;
+  const top = clamped.cy - clamped.h / 2;
+  const bottom = clamped.cy + clamped.h / 2;
+  return buildOverheadZoneFromBounds(left, right, top, bottom, touchSensitivity);
 }
 
-function computeOverheadFingerHeight(
-  hand: HandLandmarksInput,
-  tipIndex: FingertipIndex,
-  palmNormal: Vector3D | null,
-): number {
-  if (palmNormal !== null && hand.worldLandmarks) {
-    const wristWorld = hand.worldLandmarks[PALM_WRIST_INDEX];
-    const tipWorld = hand.worldLandmarks[tipIndex];
-    if (isFinitePoint3D(wristWorld) && isFinitePoint3D(tipWorld)) {
-      return (
-        (tipWorld.x - wristWorld.x) * palmNormal.x +
-        (tipWorld.y - wristWorld.y) * palmNormal.y +
-        (tipWorld.z - wristWorld.z) * palmNormal.z
-      );
+export function computeOverheadTriggerZoneFromKeys(
+  keys: readonly PianoKey[],
+  touchSensitivity: number,
+): OverheadTriggerZone | null {
+  if (keys.length === 0) {
+    return null;
+  }
+
+  let left = Number.POSITIVE_INFINITY;
+  let right = Number.NEGATIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let bottom = Number.NEGATIVE_INFINITY;
+
+  for (const key of keys) {
+    if (key.x < left) {
+      left = key.x;
+    }
+    if (key.x + key.w > right) {
+      right = key.x + key.w;
+    }
+    if (key.y < top) {
+      top = key.y;
+    }
+    if (key.y + key.h > bottom) {
+      bottom = key.y + key.h;
     }
   }
 
-  const wrist = hand.landmarks[WRIST_LANDMARK_INDEX];
-  const tip = hand.landmarks[tipIndex];
-  return -(getFiniteZ(tip) - getFiniteZ(wrist));
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(right) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(bottom) ||
+    right <= left ||
+    bottom <= top
+  ) {
+    return null;
+  }
+
+  return buildOverheadZoneFromBounds(left, right, top, bottom, touchSensitivity);
 }
 
-function computeBaselineAlpha(dtSeconds: number, tauSeconds: number): number {
-  return 1 - Math.exp(-dtSeconds / tauSeconds);
+function isInOverheadRestingZone(x: number, y: number, zone: OverheadTriggerZone): boolean {
+  return x >= zone.left && x <= zone.right && y >= zone.rearmY && y <= zone.restingBottomY;
 }
 
 export class TouchDetector {
   private readonly cooldownMs: number;
+  private readonly overheadCooldownMs: number;
   private readonly rearmVelocity: number;
   private readonly maxDtSeconds: number;
-  private readonly overheadLiftTimeoutMs: number;
-  private readonly overheadReturnRatio: number;
   private readonly filterOptions: OneEuroFilterOptions;
-  private readonly overheadHeightFilterOptions: OneEuroFilterOptions;
   private readonly handStates = new Map<string, InternalHandState>();
   private activeMode: TouchMode | null = null;
 
   constructor(options: TouchDetectorOptions = {}) {
     this.cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
+    this.overheadCooldownMs = options.overheadCooldownMs ?? DEFAULT_OVERHEAD_COOLDOWN_MS;
     this.rearmVelocity = options.rearmVelocity ?? DEFAULT_REARM_VELOCITY;
     this.maxDtSeconds = options.maxDtSeconds ?? DEFAULT_MAX_DT_SECONDS;
-    this.overheadLiftTimeoutMs = options.overheadLiftTimeoutMs ?? DEFAULT_OVERHEAD_LIFT_TIMEOUT_MS;
-    this.overheadReturnRatio = options.overheadReturnRatio ?? DEFAULT_OVERHEAD_RETURN_RATIO;
     this.filterOptions = options.filter ?? {};
-    this.overheadHeightFilterOptions =
-      options.overheadHeightFilter ?? DEFAULT_OVERHEAD_HEIGHT_FILTER_OPTIONS;
   }
 
   update(
@@ -274,8 +234,8 @@ export class TouchDetector {
     }
 
     const activeHandIds = new Set<string>();
-    const overheadThresholds =
-      touchMode === 'overhead' ? computeOverheadThresholds(touchSensitivity) : null;
+    const overheadZone =
+      touchMode === 'overhead' ? computeOverheadTriggerZoneFromKeys(keys, touchSensitivity) : null;
 
     for (const hand of hands) {
       if (hand.landmarks.length < MIN_REQUIRED_LANDMARKS) {
@@ -302,7 +262,7 @@ export class TouchDetector {
 
       const existingHand = this.handStates.get(hand.id);
       if (!existingHand) {
-        const initialized = this.initializeHand(hand, keys, timestampMs, touchMode);
+        const initialized = this.initializeHand(hand, keys, timestampMs, touchMode, overheadZone);
         this.handStates.set(hand.id, initialized);
         for (const finger of initialized.fingers.values()) {
           fingers.push(finger.lastSnapshot);
@@ -324,7 +284,7 @@ export class TouchDetector {
       }
 
       if (dtSeconds > this.maxDtSeconds) {
-        const resetHand = this.initializeHand(hand, keys, timestampMs, touchMode);
+        const resetHand = this.initializeHand(hand, keys, timestampMs, touchMode, overheadZone);
         this.handStates.set(hand.id, resetHand);
         for (const finger of resetHand.fingers.values()) {
           fingers.push(finger.lastSnapshot);
@@ -337,9 +297,6 @@ export class TouchDetector {
       existingHand.prevWristY = wristY;
       existingHand.lastTimestampMs = timestampMs;
 
-      const palmNormal =
-        touchMode === 'overhead' ? computePalmPlaneNormal(hand.worldLandmarks) : null;
-
       for (const tipIndex of FINGERTIP_LANDMARK_INDICES) {
         const tip = hand.landmarks[tipIndex];
         const fingerState = existingHand.fingers.get(tipIndex);
@@ -351,80 +308,61 @@ export class TouchDetector {
         const vyTip = (smoothed.y - fingerState.prevY) / dtSeconds;
         fingerState.prevY = smoothed.y;
 
+        const vyRel = vyTip - vyWrist;
         const hoveredKey = hitTestKey(smoothed.x, smoothed.y, keys);
         const hoveredNote = hoveredKey ? hoveredKey.note : null;
 
-        let vyRel = vyTip - vyWrist;
         let triggeredThisFrame = false;
 
-        if (touchMode === 'overhead' && overheadThresholds !== null) {
-          const rawH = computeOverheadFingerHeight(hand, tipIndex, palmNormal);
-          const filteredH = fingerState.overheadHeightFilter.filter(rawH, dtSeconds);
-          const dhDt = (filteredH - fingerState.prevOverheadH) / dtSeconds;
-          fingerState.prevOverheadH = filteredH;
-          vyRel = -dhDt;
+        if (touchMode === 'overhead') {
+          if (overheadZone === null) {
+            fingerState.state = 'OUTSIDE';
+            fingerState.activeNote = null;
+          } else {
+            const alignedX = smoothed.x >= overheadZone.left && smoothed.x <= overheadZone.right;
+            const inResting = isInOverheadRestingZone(smoothed.x, smoothed.y, overheadZone);
 
-          const { liftThreshold, tapVelThreshold } = overheadThresholds;
-
-          if (fingerState.state === 'COOLDOWN') {
-            if (timestampMs >= fingerState.cooldownUntilMs) {
-              fingerState.state = 'RESTING';
-              fingerState.activeNote = null;
-              if (filteredH < fingerState.baselineH) {
-                fingerState.baselineH = filteredH;
-              }
-            }
-          } else if (fingerState.state === 'RESTING') {
-            if (filteredH - fingerState.baselineH >= liftThreshold) {
-              fingerState.state = 'LIFTED';
-              fingerState.peakH = filteredH;
-              fingerState.liftedAtMs = timestampMs;
-            } else if (filteredH < fingerState.baselineH) {
-              const settleAlpha = computeBaselineAlpha(
-                dtSeconds,
-                DEFAULT_OVERHEAD_BASELINE_SETTLE_TAU_SECONDS,
-              );
-              fingerState.baselineH += settleAlpha * (filteredH - fingerState.baselineH);
-            } else if (Math.abs(dhDt) < tapVelThreshold * 0.5) {
-              const adaptAlpha = computeBaselineAlpha(
-                dtSeconds,
-                DEFAULT_OVERHEAD_BASELINE_TAU_SECONDS,
-              );
-              fingerState.baselineH += adaptAlpha * (filteredH - fingerState.baselineH);
-            }
-          } else if (fingerState.state === 'LIFTED') {
-            fingerState.peakH = Math.max(fingerState.peakH, filteredH);
-            const excursion = Math.max(liftThreshold, fingerState.peakH - fingerState.baselineH);
-            const returnedTowardTable =
-              filteredH <= fingerState.baselineH + excursion * this.overheadReturnRatio;
-
-            if (dhDt < -tapVelThreshold && returnedTowardTable) {
-              if (hoveredKey !== null) {
-                events.push({
-                  note: hoveredKey.note,
-                  midi: hoveredKey.midi,
-                  fingerId: fingerState.id,
-                  handId: hand.id,
-                  landmarkIndex: tipIndex,
-                  timestampMs,
-                });
-                fingerState.state = 'COOLDOWN';
-                fingerState.activeNote = hoveredKey.note;
-                fingerState.cooldownUntilMs = timestampMs + this.cooldownMs;
-                triggeredThisFrame = true;
-              } else {
+            if (fingerState.state === 'OUTSIDE') {
+              if (inResting) {
                 fingerState.state = 'RESTING';
                 fingerState.activeNote = null;
               }
-            } else if (timestampMs - fingerState.liftedAtMs > this.overheadLiftTimeoutMs) {
-              fingerState.state = 'RESTING';
-              fingerState.activeNote = null;
-              fingerState.baselineH = filteredH;
-            } else if (
-              filteredH <= fingerState.baselineH + liftThreshold * 0.25 &&
-              dhDt > -tapVelThreshold * 0.5
-            ) {
-              fingerState.state = 'RESTING';
+            } else if (fingerState.state === 'RESTING') {
+              if (
+                !alignedX ||
+                smoothed.y > overheadZone.restingBottomY ||
+                smoothed.y < overheadZone.top
+              ) {
+                fingerState.state = 'OUTSIDE';
+                fingerState.activeNote = null;
+              } else if (smoothed.y <= overheadZone.triggerY) {
+                fingerState.state = 'ACTIVE';
+                if (hoveredKey !== null && timestampMs >= fingerState.cooldownUntilMs) {
+                  events.push({
+                    note: hoveredKey.note,
+                    midi: hoveredKey.midi,
+                    fingerId: fingerState.id,
+                    handId: hand.id,
+                    landmarkIndex: tipIndex,
+                    timestampMs,
+                  });
+                  fingerState.activeNote = hoveredKey.note;
+                  fingerState.cooldownUntilMs = timestampMs + this.overheadCooldownMs;
+                  triggeredThisFrame = true;
+                } else {
+                  fingerState.activeNote = hoveredKey ? hoveredKey.note : null;
+                }
+              }
+            } else if (fingerState.state === 'ACTIVE') {
+              if (smoothed.y >= overheadZone.rearmY) {
+                fingerState.state = inResting ? 'RESTING' : 'OUTSIDE';
+                fingerState.activeNote = null;
+              } else if (!alignedX || smoothed.y < overheadZone.top) {
+                fingerState.state = 'OUTSIDE';
+                fingerState.activeNote = null;
+              }
+            } else {
+              fingerState.state = inResting ? 'RESTING' : 'OUTSIDE';
               fingerState.activeNote = null;
             }
           }
@@ -472,7 +410,7 @@ export class TouchDetector {
           y: smoothed.y,
           vyRel,
           state: fingerState.state,
-          armed: touchMode === 'overhead' && fingerState.state === 'LIFTED',
+          armed: touchMode === 'overhead' && fingerState.state === 'RESTING',
           hoveredNote,
           triggeredThisFrame,
         };
@@ -500,12 +438,11 @@ export class TouchDetector {
     keys: readonly PianoKey[],
     timestampMs: number,
     touchMode: TouchMode,
+    overheadZone: OverheadTriggerZone | null,
   ): InternalHandState {
     const wrist = hand.landmarks[WRIST_LANDMARK_INDEX];
     const wristYFilter = new OneEuroFilter(this.filterOptions);
     const wristY = wristYFilter.filter(wrist?.y ?? 0, 0);
-    const palmNormal =
-      touchMode === 'overhead' ? computePalmPlaneNormal(hand.worldLandmarks) : null;
 
     const fingers = new Map<FingertipIndex, InternalFingerState>();
 
@@ -515,14 +452,14 @@ export class TouchDetector {
       const filter = new Point2DFilter(this.filterOptions);
       const smoothed = filter.filter(tip?.x ?? 0, tip?.y ?? 0, 0);
 
-      const overheadHeightFilter = new OneEuroFilter(this.overheadHeightFilterOptions);
-      const rawH =
-        touchMode === 'overhead' ? computeOverheadFingerHeight(hand, tipIndex, palmNormal) : 0;
-      const initialH = overheadHeightFilter.filter(rawH, 0);
-
       const hoveredKey = hitTestKey(smoothed.x, smoothed.y, keys);
       const id = `${hand.id}:${tipIndex}`;
-      const initialState: FingerTouchState = touchMode === 'overhead' ? 'RESTING' : 'IDLE';
+      const initialState: FingerTouchState =
+        touchMode === 'overhead'
+          ? overheadZone !== null && isInOverheadRestingZone(smoothed.x, smoothed.y, overheadZone)
+            ? 'RESTING'
+            : 'OUTSIDE'
+          : 'IDLE';
 
       const snapshot: FingerSnapshot = {
         id,
@@ -532,7 +469,7 @@ export class TouchDetector {
         y: smoothed.y,
         vyRel: 0,
         state: initialState,
-        armed: false,
+        armed: touchMode === 'overhead' && initialState === 'RESTING',
         hoveredNote: hoveredKey ? hoveredKey.note : null,
         triggeredThisFrame: false,
       };
@@ -541,12 +478,7 @@ export class TouchDetector {
         id,
         landmarkIndex: tipIndex,
         filter,
-        overheadHeightFilter,
         prevY: smoothed.y,
-        prevOverheadH: initialH,
-        baselineH: initialH,
-        peakH: initialH,
-        liftedAtMs: timestampMs,
         state: initialState,
         activeNote: null,
         cooldownUntilMs: 0,

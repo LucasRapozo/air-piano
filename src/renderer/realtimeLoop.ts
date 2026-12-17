@@ -740,7 +740,6 @@ export class AirPianoLoop {
             z: point.z,
           };
         }),
-        ...(hand.worldLandmarks ? { worldLandmarks: hand.worldLandmarks } : {}),
       }));
 
       this.lastProjectedHands = projectedHands;
