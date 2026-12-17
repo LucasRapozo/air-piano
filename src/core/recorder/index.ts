@@ -39,3 +39,28 @@ export {
   type RecordingFileExtension,
   type WebCodecsSupportEnv,
 } from './webCodecsUtils';
+export {
+  Mp4EncoderSession,
+  type AudioDataConstructorLike,
+  type AudioDataInitLike,
+  type AudioDataLike,
+  type AudioEncoderConstructorLike,
+  type AudioEncoderLike,
+  type Mp4EncoderSessionOptions,
+  type Mp4MuxerConfig,
+  type Mp4MuxerHandle,
+  type Mp4WorkerAbortMessage,
+  type Mp4WorkerAudioPcmMessage,
+  type Mp4WorkerErrorResponse,
+  type Mp4WorkerFinalizeMessage,
+  type Mp4WorkerFinalizedResponse,
+  type Mp4WorkerInitMessage,
+  type Mp4WorkerReadyResponse,
+  type Mp4WorkerRequest,
+  type Mp4WorkerResponse,
+  type Mp4WorkerVideoFrameMessage,
+  type VideoEncoderConstructorLike,
+  type VideoEncoderLike,
+  type VideoFrameLike,
+} from './mp4EncoderSession';
+export { bindMp4EncoderWorker, type Mp4WorkerScopeLike } from './mp4Encoder.worker';
