@@ -2,12 +2,26 @@ import { hitTestKey, type PianoKey } from '@/core/piano';
 import { OneEuroFilter, Point2DFilter, type OneEuroFilterOptions } from './smoothing';
 
 export const WRIST_LANDMARK_INDEX = 0;
+export const OVERHEAD_MIDDLE_MCP_INDEX = 9;
 export const FINGERTIP_LANDMARK_INDICES = [4, 8, 12, 16, 20] as const;
 export const DEFAULT_COOLDOWN_MS = 160;
 export const DEFAULT_REARM_VELOCITY = -0.1;
 export const DEFAULT_MAX_DT_SECONDS = 0.15;
+export const DEFAULT_OVERHEAD_FLEXION_WEIGHT = 1.0;
+export const DEFAULT_OVERHEAD_Z_WEIGHT = 0.45;
 
 export type FingertipIndex = (typeof FINGERTIP_LANDMARK_INDICES)[number];
+
+export type TouchMode = 'frontal' | 'overhead';
+
+export const FINGER_CHAINS: Readonly<Record<FingertipIndex, readonly [pip: number, mcp: number]>> =
+  {
+    4: [3, 2],
+    8: [6, 5],
+    12: [10, 9],
+    16: [14, 13],
+    20: [18, 17],
+  };
 
 export interface LandmarkPoint {
   x: number;
@@ -52,14 +66,21 @@ export interface TouchDetectorOptions {
   cooldownMs?: number;
   rearmVelocity?: number;
   maxDtSeconds?: number;
+  overheadFlexionWeight?: number;
+  overheadZWeight?: number;
   filter?: OneEuroFilterOptions;
+  zFilter?: OneEuroFilterOptions;
 }
 
 interface InternalFingerState {
   readonly id: string;
   readonly landmarkIndex: FingertipIndex;
   readonly filter: Point2DFilter;
+  readonly flexionFilter: OneEuroFilter;
+  readonly zRelFilter: OneEuroFilter;
   prevY: number;
+  prevNormLen: number;
+  prevRelZ: number;
   state: FingerTouchState;
   activeNote: string | null;
   cooldownUntilMs: number;
@@ -75,23 +96,53 @@ interface InternalHandState {
 }
 
 const MIN_REQUIRED_LANDMARKS = 21;
+const MIN_HAND_SCALE = 1e-4;
+const DEFAULT_Z_FILTER_OPTIONS: OneEuroFilterOptions = {
+  minCutoff: 2.0,
+  beta: 3.0,
+  dCutoff: 1.0,
+};
 
 function isFinitePoint(point: LandmarkPoint | undefined): point is LandmarkPoint {
   return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
+}
+
+function getFiniteZ(point: LandmarkPoint | undefined): number {
+  return point !== undefined && typeof point.z === 'number' && Number.isFinite(point.z)
+    ? point.z
+    : 0;
+}
+
+function computeHandScale(landmarks: readonly LandmarkPoint[]): number | null {
+  const wrist = landmarks[WRIST_LANDMARK_INDEX];
+  const middleMcp = landmarks[OVERHEAD_MIDDLE_MCP_INDEX];
+  if (!isFinitePoint(wrist) || !isFinitePoint(middleMcp)) {
+    return null;
+  }
+
+  const scale = Math.hypot(middleMcp.x - wrist.x, middleMcp.y - wrist.y);
+  return scale >= MIN_HAND_SCALE ? scale : null;
 }
 
 export class TouchDetector {
   private readonly cooldownMs: number;
   private readonly rearmVelocity: number;
   private readonly maxDtSeconds: number;
+  private readonly overheadFlexionWeight: number;
+  private readonly overheadZWeight: number;
   private readonly filterOptions: OneEuroFilterOptions;
+  private readonly zFilterOptions: OneEuroFilterOptions;
   private readonly handStates = new Map<string, InternalHandState>();
+  private activeMode: TouchMode | null = null;
 
   constructor(options: TouchDetectorOptions = {}) {
     this.cooldownMs = options.cooldownMs ?? DEFAULT_COOLDOWN_MS;
     this.rearmVelocity = options.rearmVelocity ?? DEFAULT_REARM_VELOCITY;
     this.maxDtSeconds = options.maxDtSeconds ?? DEFAULT_MAX_DT_SECONDS;
+    this.overheadFlexionWeight = options.overheadFlexionWeight ?? DEFAULT_OVERHEAD_FLEXION_WEIGHT;
+    this.overheadZWeight = options.overheadZWeight ?? DEFAULT_OVERHEAD_Z_WEIGHT;
     this.filterOptions = options.filter ?? {};
+    this.zFilterOptions = options.zFilter ?? DEFAULT_Z_FILTER_OPTIONS;
   }
 
   update(
@@ -99,7 +150,13 @@ export class TouchDetector {
     keys: readonly PianoKey[],
     timestampMs: number,
     touchSensitivity: number,
+    touchMode: TouchMode = 'frontal',
   ): TouchUpdateResult {
+    if (this.activeMode !== null && this.activeMode !== touchMode) {
+      this.reset();
+    }
+    this.activeMode = touchMode;
+
     const events: NoteTriggerEvent[] = [];
     const fingers: FingerSnapshot[] = [];
 
@@ -119,11 +176,26 @@ export class TouchDetector {
         continue;
       }
 
+      const handScale = touchMode === 'overhead' ? computeHandScale(hand.landmarks) : 1;
+      if (handScale === null) {
+        continue;
+      }
+
       let hasValidTips = true;
       for (const tipIndex of FINGERTIP_LANDMARK_INDICES) {
         if (!isFinitePoint(hand.landmarks[tipIndex])) {
           hasValidTips = false;
           break;
+        }
+        if (touchMode === 'overhead') {
+          const [pipIndex, mcpIndex] = FINGER_CHAINS[tipIndex];
+          if (
+            !isFinitePoint(hand.landmarks[pipIndex]) ||
+            !isFinitePoint(hand.landmarks[mcpIndex])
+          ) {
+            hasValidTips = false;
+            break;
+          }
         }
       }
       if (!hasValidTips) {
@@ -134,7 +206,7 @@ export class TouchDetector {
 
       const existingHand = this.handStates.get(hand.id);
       if (!existingHand) {
-        const initialized = this.initializeHand(hand, keys, timestampMs);
+        const initialized = this.initializeHand(hand, keys, timestampMs, handScale);
         this.handStates.set(hand.id, initialized);
         for (const finger of initialized.fingers.values()) {
           fingers.push(finger.lastSnapshot);
@@ -156,7 +228,7 @@ export class TouchDetector {
       }
 
       if (dtSeconds > this.maxDtSeconds) {
-        const resetHand = this.initializeHand(hand, keys, timestampMs);
+        const resetHand = this.initializeHand(hand, keys, timestampMs, handScale);
         this.handStates.set(hand.id, resetHand);
         for (const finger of resetHand.fingers.values()) {
           fingers.push(finger.lastSnapshot);
@@ -168,6 +240,7 @@ export class TouchDetector {
       const vyWrist = (wristY - existingHand.prevWristY) / dtSeconds;
       existingHand.prevWristY = wristY;
       existingHand.lastTimestampMs = timestampMs;
+      const wristZ = getFiniteZ(wrist);
 
       for (const tipIndex of FINGERTIP_LANDMARK_INDICES) {
         const tip = hand.landmarks[tipIndex];
@@ -180,7 +253,23 @@ export class TouchDetector {
         const vyTip = (smoothed.y - fingerState.prevY) / dtSeconds;
         fingerState.prevY = smoothed.y;
 
-        const vyRel = vyTip - vyWrist;
+        let strikeVelocity = vyTip - vyWrist;
+        if (touchMode === 'overhead') {
+          const [, mcpIndex] = FINGER_CHAINS[tipIndex];
+          const mcp = hand.landmarks[mcpIndex];
+          const rawNormLen = mcp ? Math.hypot(tip.x - mcp.x, tip.y - mcp.y) / handScale : 0;
+          const filteredNormLen = fingerState.flexionFilter.filter(rawNormLen, dtSeconds);
+          const vFlex = -(filteredNormLen - fingerState.prevNormLen) / dtSeconds;
+          fingerState.prevNormLen = filteredNormLen;
+
+          const rawRelZ = getFiniteZ(tip) - wristZ;
+          const filteredRelZ = fingerState.zRelFilter.filter(rawRelZ, dtSeconds);
+          const vzRel = (filteredRelZ - fingerState.prevRelZ) / dtSeconds;
+          fingerState.prevRelZ = filteredRelZ;
+
+          strikeVelocity = this.overheadFlexionWeight * vFlex + this.overheadZWeight * vzRel;
+        }
+
         const hoveredKey = hitTestKey(smoothed.x, smoothed.y, keys);
         const hoveredNote = hoveredKey ? hoveredKey.note : null;
 
@@ -192,7 +281,7 @@ export class TouchDetector {
         } else if (
           fingerState.state === 'COOLDOWN' &&
           timestampMs >= fingerState.cooldownUntilMs &&
-          (hoveredNote !== fingerState.activeNote || vyRel < this.rearmVelocity)
+          (hoveredNote !== fingerState.activeNote || strikeVelocity < this.rearmVelocity)
         ) {
           fingerState.state = 'IDLE';
           fingerState.activeNote = null;
@@ -203,7 +292,7 @@ export class TouchDetector {
           fingerState.state === 'IDLE' &&
           !rearmedThisFrame &&
           hoveredKey !== null &&
-          vyRel > touchSensitivity
+          strikeVelocity > touchSensitivity
         ) {
           events.push({
             note: hoveredKey.note,
@@ -225,7 +314,7 @@ export class TouchDetector {
           landmarkIndex: tipIndex,
           x: smoothed.x,
           y: smoothed.y,
-          vyRel,
+          vyRel: strikeVelocity,
           state: fingerState.state,
           hoveredNote,
           triggeredThisFrame,
@@ -246,23 +335,40 @@ export class TouchDetector {
 
   reset(): void {
     this.handStates.clear();
+    this.activeMode = null;
   }
 
   private initializeHand(
     hand: HandLandmarksInput,
     keys: readonly PianoKey[],
     timestampMs: number,
+    handScale: number,
   ): InternalHandState {
     const wrist = hand.landmarks[WRIST_LANDMARK_INDEX];
     const wristYFilter = new OneEuroFilter(this.filterOptions);
     const wristY = wristYFilter.filter(wrist?.y ?? 0, 0);
+    const wristZ = getFiniteZ(wrist);
 
     const fingers = new Map<FingertipIndex, InternalFingerState>();
 
     for (const tipIndex of FINGERTIP_LANDMARK_INDICES) {
       const tip = hand.landmarks[tipIndex];
+      const [, mcpIndex] = FINGER_CHAINS[tipIndex];
+      const mcp = hand.landmarks[mcpIndex];
+
       const filter = new Point2DFilter(this.filterOptions);
       const smoothed = filter.filter(tip?.x ?? 0, tip?.y ?? 0, 0);
+
+      const flexionFilter = new OneEuroFilter(this.filterOptions);
+      const rawNormLen =
+        tip && mcp && handScale >= MIN_HAND_SCALE
+          ? Math.hypot(tip.x - mcp.x, tip.y - mcp.y) / handScale
+          : 0;
+      const initialNormLen = flexionFilter.filter(rawNormLen, 0);
+
+      const zRelFilter = new OneEuroFilter(this.zFilterOptions);
+      const initialRelZ = zRelFilter.filter(getFiniteZ(tip) - wristZ, 0);
+
       const hoveredKey = hitTestKey(smoothed.x, smoothed.y, keys);
       const id = `${hand.id}:${tipIndex}`;
 
@@ -282,7 +388,11 @@ export class TouchDetector {
         id,
         landmarkIndex: tipIndex,
         filter,
+        flexionFilter,
+        zRelFilter,
         prevY: smoothed.y,
+        prevNormLen: initialNormLen,
+        prevRelZ: initialRelZ,
         state: 'IDLE',
         activeNote: null,
         cooldownUntilMs: 0,

@@ -47,8 +47,12 @@ export {
 export {
   DEFAULT_COOLDOWN_MS,
   DEFAULT_MAX_DT_SECONDS,
+  DEFAULT_OVERHEAD_FLEXION_WEIGHT,
+  DEFAULT_OVERHEAD_Z_WEIGHT,
   DEFAULT_REARM_VELOCITY,
+  FINGER_CHAINS,
   FINGERTIP_LANDMARK_INDICES,
+  OVERHEAD_MIDDLE_MCP_INDEX,
   TouchDetector,
   WRIST_LANDMARK_INDEX,
   type FingerSnapshot,
@@ -58,5 +62,6 @@ export {
   type LandmarkPoint,
   type NoteTriggerEvent,
   type TouchDetectorOptions,
+  type TouchMode,
   type TouchUpdateResult,
 } from './touchDetector';
