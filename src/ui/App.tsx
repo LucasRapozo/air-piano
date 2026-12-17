@@ -1,214 +1,165 @@
-import {
-  MAX_BASE_OCTAVE,
-  MAX_TOUCH_SENSITIVITY,
-  MIN_BASE_OCTAVE,
-  MIN_TOUCH_SENSITIVITY,
-  type NumOctaves,
-  type PianoPreset,
-  usePianoStore,
-} from '@/store/usePianoStore';
+import { useEffect, useRef, useState } from 'react';
+import { AirPianoLoop } from '@/renderer';
+import { usePianoStore } from '@/store/usePianoStore';
 
-const PRESET_OPTIONS: ReadonlyArray<{ id: PianoPreset; label: string }> = [
-  { id: 'classic', label: 'Clássico' },
-  { id: 'electric', label: 'Elétrico' },
-  { id: 'synth', label: 'Synth Pad' },
-];
+type AppStatus = 'idle' | 'loading' | 'running' | 'error';
 
-const OCTAVE_COUNT_OPTIONS: ReadonlyArray<NumOctaves> = [1, 2];
+const SENSITIVITY_MIN = 0.15;
+const SENSITIVITY_MAX = 0.85;
+const SENSITIVITY_STEP = 0.05;
+
+function formatStartError(error: unknown): string {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
+      return 'Permissão da câmera negada. Autorize o acesso à webcam no navegador e tente novamente.';
+    }
+    if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
+      return 'Nenhuma webcam foi encontrada. Conecte uma câmera e tente novamente.';
+    }
+    if (error.name === 'NotReadableError' || error.name === 'TrackStartError') {
+      return 'A webcam está em uso por outro aplicativo. Feche outros programas e tente novamente.';
+    }
+  }
+
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+
+  return 'Não foi possível iniciar a câmera, o modelo de visão ou o áudio.';
+}
 
 export function App() {
-  const baseOctave = usePianoStore((state) => state.baseOctave);
-  const numOctaves = usePianoStore((state) => state.numOctaves);
-  const preset = usePianoStore((state) => state.preset);
-  const reverbOn = usePianoStore((state) => state.reverbOn);
-  const invertKeys = usePianoStore((state) => state.invertKeys);
-  const mirrorCamera = usePianoStore((state) => state.mirrorCamera);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const loopRef = useRef<AirPianoLoop | null>(null);
+  const startRequestRef = useRef(0);
+
+  const [status, setStatus] = useState<AppStatus>('idle');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
   const touchSensitivity = usePianoStore((state) => state.touchSensitivity);
-
-  const shiftOctave = usePianoStore((state) => state.shiftOctave);
-  const setNumOctaves = usePianoStore((state) => state.setNumOctaves);
-  const setPreset = usePianoStore((state) => state.setPreset);
-  const toggleReverb = usePianoStore((state) => state.toggleReverb);
-  const toggleInvertKeys = usePianoStore((state) => state.toggleInvertKeys);
-  const toggleMirrorCamera = usePianoStore((state) => state.toggleMirrorCamera);
   const setTouchSensitivity = usePianoStore((state) => state.setTouchSensitivity);
-  const resetConfig = usePianoStore((state) => state.resetConfig);
 
-  const topOctave = baseOctave + numOctaves;
-  const totalKeys = numOctaves * 12 + 1;
-  const rangeLabel = `C${baseOctave}–C${topOctave} (${totalKeys} teclas)`;
+  useEffect(() => {
+    const startRef = startRequestRef;
+    return () => {
+      startRef.current += 1;
+      loopRef.current?.stop();
+    };
+  }, []);
 
-  const toggleItems: ReadonlyArray<{
-    id: string;
-    label: string;
-    active: boolean;
-    onToggle: () => void;
-  }> = [
-    { id: 'reverb', label: 'Reverb', active: reverbOn, onToggle: toggleReverb },
-    { id: 'mirror', label: 'Espelhar câmera', active: mirrorCamera, onToggle: toggleMirrorCamera },
-    { id: 'invert', label: 'Inverter piano', active: invertKeys, onToggle: toggleInvertKeys },
-  ];
+  const handleStart = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || status === 'loading') {
+      return;
+    }
+
+    const requestId = ++startRequestRef.current;
+    setStatus('loading');
+    setErrorMessage(null);
+
+    if (!loopRef.current) {
+      loopRef.current = new AirPianoLoop();
+    }
+
+    try {
+      await loopRef.current.start(canvas);
+      if (requestId !== startRequestRef.current) {
+        loopRef.current.stop();
+        return;
+      }
+      setStatus('running');
+    } catch (error) {
+      if (requestId !== startRequestRef.current) {
+        return;
+      }
+      loopRef.current.stop();
+      setErrorMessage(formatStartError(error));
+      setStatus('error');
+    }
+  };
+
+  const handleStop = () => {
+    startRequestRef.current += 1;
+    loopRef.current?.stop();
+    setErrorMessage(null);
+    setStatus('idle');
+  };
 
   return (
-    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-950 px-4 py-10 text-slate-100">
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top,_rgba(56,189,248,0.16),_transparent_52%),radial-gradient(circle_at_bottom_right,_rgba(168,85,247,0.14),_transparent_45%)]"
-      />
+    <main className="relative h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      <canvas ref={canvasRef} className="block h-full w-full" />
 
-      <section className="relative w-full max-w-xl rounded-2xl border border-white/10 bg-slate-900/70 p-6 shadow-2xl backdrop-blur-xl sm:p-8">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-5">
-          <div>
+      {status === 'running' ? (
+        <header className="pointer-events-none absolute inset-x-0 top-4 z-10 flex justify-center px-4">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-4 rounded-2xl border border-white/15 bg-slate-900/75 px-4 py-2.5 shadow-xl backdrop-blur-md">
+            <label className="flex items-center gap-3 text-xs font-medium text-slate-200">
+              <span>Sensibilidade</span>
+              <input
+                type="range"
+                min={SENSITIVITY_MIN}
+                max={SENSITIVITY_MAX}
+                step={SENSITIVITY_STEP}
+                value={touchSensitivity}
+                onChange={(event) => setTouchSensitivity(Number(event.target.value))}
+                className="h-1.5 w-32 cursor-pointer accent-sky-400"
+              />
+              <span className="w-9 text-right font-mono text-sky-300">
+                {touchSensitivity.toFixed(2)}
+              </span>
+            </label>
+
+            <button
+              type="button"
+              onClick={handleStop}
+              className="rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-white/20"
+            >
+              Pausar câmera
+            </button>
+          </div>
+        </header>
+      ) : (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/80 px-4 backdrop-blur-sm">
+          <section className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/85 p-6 text-center shadow-2xl backdrop-blur-xl sm:p-8">
             <p className="text-xs font-medium tracking-widest text-sky-400 uppercase">
               Piano Virtual Espacial
             </p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
-              Air Piano
-            </h1>
-          </div>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-white">Air Piano</h1>
+            <p className="mt-2 text-sm text-slate-300">
+              Toque piano no ar em tempo real usando sua webcam e síntese de áudio local.
+            </p>
 
-          <span className="inline-flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-300">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            Setup ativo
-          </span>
-        </header>
+            {status === 'loading' && (
+              <div
+                role="status"
+                className="mt-5 flex items-center justify-center gap-2.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-4 py-3 text-xs text-sky-200"
+              >
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />
+                <span>Carregando modelo MediaPipe e inicializando câmera e áudio...</span>
+              </div>
+            )}
 
-        <div className="mt-6 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 px-4 py-3">
-            <div>
-              <p className="text-xs text-slate-400">Extensão configurada</p>
-              <p className="text-base font-medium text-white">{rangeLabel}</p>
-            </div>
+            {status === 'error' && errorMessage && (
+              <div
+                role="alert"
+                className="mt-5 rounded-xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-left text-xs text-rose-200"
+              >
+                {errorMessage}
+              </div>
+            )}
+
             <button
               type="button"
-              onClick={resetConfig}
-              className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
+              onClick={() => {
+                void handleStart();
+              }}
+              disabled={status === 'loading'}
+              className="mt-6 w-full cursor-pointer rounded-xl bg-sky-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Restaurar padrão
+              {status === 'loading' ? 'Inicializando...' : 'Iniciar Câmera e Áudio'}
             </button>
-          </div>
-
-          <div>
-            <p className="mb-2 text-xs font-medium tracking-wide text-slate-400 uppercase">
-              Timbre
-            </p>
-            <div className="grid grid-cols-3 gap-2">
-              {PRESET_OPTIONS.map((option) => {
-                const isSelected = preset === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => setPreset(option.id)}
-                    aria-pressed={isSelected}
-                    className={`rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                      isSelected
-                        ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
-                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <p className="mb-2 text-xs font-medium tracking-wide text-slate-400 uppercase">
-                Oitava base
-              </p>
-              <div className="flex items-center justify-between rounded-lg border border-white/10 bg-white/5 p-1">
-                <button
-                  type="button"
-                  onClick={() => shiftOctave(-1)}
-                  disabled={baseOctave <= MIN_BASE_OCTAVE}
-                  className="rounded-md px-3 py-1.5 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Oitava -
-                </button>
-                <span className="text-sm font-semibold text-white">C{baseOctave}</span>
-                <button
-                  type="button"
-                  onClick={() => shiftOctave(1)}
-                  disabled={baseOctave >= MAX_BASE_OCTAVE}
-                  className="rounded-md px-3 py-1.5 text-sm font-medium text-slate-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Oitava +
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <p className="mb-2 text-xs font-medium tracking-wide text-slate-400 uppercase">
-                Oitavas exibidas
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {OCTAVE_COUNT_OPTIONS.map((count) => {
-                  const isSelected = numOctaves === count;
-                  return (
-                    <button
-                      key={count}
-                      type="button"
-                      onClick={() => setNumOctaves(count)}
-                      aria-pressed={isSelected}
-                      className={`rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                        isSelected
-                          ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      {count} {count === 1 ? 'oitava' : 'oitavas'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <label
-                htmlFor="touch-sensitivity"
-                className="text-xs font-medium tracking-wide text-slate-400 uppercase"
-              >
-                Sensibilidade de toque
-              </label>
-              <span className="font-mono text-xs text-sky-300">{touchSensitivity.toFixed(2)}</span>
-            </div>
-            <input
-              id="touch-sensitivity"
-              type="range"
-              min={MIN_TOUCH_SENSITIVITY}
-              max={MAX_TOUCH_SENSITIVITY}
-              step={0.05}
-              value={touchSensitivity}
-              onChange={(event) => setTouchSensitivity(Number(event.target.value))}
-              className="h-2 w-full cursor-pointer accent-sky-400"
-            />
-          </div>
-
-          <div className="grid gap-2 sm:grid-cols-3">
-            {toggleItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={item.onToggle}
-                aria-pressed={item.active}
-                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-medium transition ${
-                  item.active
-                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                    : 'border-white/10 bg-white/5 text-slate-400 hover:bg-white/10 hover:text-slate-200'
-                }`}
-              >
-                <span>{item.label}</span>
-                <span>{item.active ? 'ON' : 'OFF'}</span>
-              </button>
-            ))}
-          </div>
+          </section>
         </div>
-      </section>
+      )}
     </main>
   );
 }
