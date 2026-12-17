@@ -1,4 +1,5 @@
 import type { DoublePinchGestureState, FingerSnapshot, PrayingGestureState } from '@/core/gestures';
+import { getKeyScaleRole, type KeyScaleRole, type ScaleChromaInfo } from '@/core/music';
 import type { PianoBox, PianoKey } from '@/core/piano';
 import { PIANO_THEMES, type PianoThemePalette } from './themes';
 
@@ -52,6 +53,7 @@ export interface RenderFrameOptions {
   prayingConfirmPulse: PrayingConfirmPulse | null;
   menuCursor?: MenuCursorVisualState | null;
   menuConfirmPulse?: MenuConfirmPulse | null;
+  scaleInfo?: ScaleChromaInfo;
   theme?: PianoThemePalette;
   nowMs: number;
 }
@@ -123,6 +125,25 @@ function drawWebcamLayer(
   ctx.restore();
 }
 
+function drawScaleDot(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  role: KeyScaleRole,
+  theme: PianoThemePalette,
+  isBlack: boolean,
+): void {
+  if (role === 'none') {
+    return;
+  }
+
+  const radius = role === 'root' ? (isBlack ? 4 : 4.5) : isBlack ? 3 : 3.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = role === 'root' ? theme.scaleRootDot : theme.scaleInScaleDot;
+  ctx.fill();
+}
+
 function drawKeyboardLayer(
   ctx: CanvasRenderingContext2D,
   keys: readonly PianoKey[],
@@ -130,6 +151,7 @@ function drawKeyboardLayer(
   height: number,
   activeKeyUntil: ReadonlyMap<string, number>,
   theme: PianoThemePalette,
+  scaleInfo: ScaleChromaInfo | undefined,
   nowMs: number,
 ): void {
   for (const key of keys) {
@@ -142,11 +164,27 @@ function drawKeyboardLayer(
     const pw = key.w * width;
     const ph = key.h * height;
     const isActive = (activeKeyUntil.get(key.note) ?? 0) > nowMs;
+    const role: KeyScaleRole =
+      !isActive && scaleInfo?.enabled ? getKeyScaleRole(key.note, scaleInfo) : 'none';
 
     ctx.fillStyle = isActive ? theme.whiteKeyActive : theme.whiteKeyRest;
     ctx.fillRect(px, py, pw, ph);
 
-    ctx.strokeStyle = isActive ? theme.whiteKeyBorderActive : theme.whiteKeyBorderRest;
+    if (role === 'root') {
+      ctx.fillStyle = theme.scaleRootTint;
+      ctx.fillRect(px, py, pw, ph);
+      ctx.fillStyle = theme.scaleRootDot;
+      ctx.fillRect(px, py, pw, 4);
+    } else if (role === 'in-scale') {
+      ctx.fillStyle = theme.scaleInScaleTint;
+      ctx.fillRect(px, py, pw, ph);
+    }
+
+    ctx.strokeStyle = isActive
+      ? theme.whiteKeyBorderActive
+      : role === 'root'
+        ? theme.scaleRootBorder
+        : theme.whiteKeyBorderRest;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(px, py, pw, ph);
 
@@ -156,6 +194,8 @@ function drawKeyboardLayer(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText(key.note, px + pw / 2, py + ph - 8);
+
+    drawScaleDot(ctx, px + pw / 2, py + ph - 28, role, theme, false);
   }
 
   for (const key of keys) {
@@ -168,13 +208,29 @@ function drawKeyboardLayer(
     const pw = key.w * width;
     const ph = key.h * height;
     const isActive = (activeKeyUntil.get(key.note) ?? 0) > nowMs;
+    const role: KeyScaleRole =
+      !isActive && scaleInfo?.enabled ? getKeyScaleRole(key.note, scaleInfo) : 'none';
 
     ctx.fillStyle = isActive ? theme.blackKeyActive : theme.blackKeyRest;
     ctx.fillRect(px, py, pw, ph);
 
-    ctx.strokeStyle = isActive ? theme.blackKeyBorderActive : theme.blackKeyBorderRest;
+    if (role === 'root') {
+      ctx.fillStyle = theme.scaleRootTint;
+      ctx.fillRect(px, py, pw, ph);
+    } else if (role === 'in-scale') {
+      ctx.fillStyle = theme.scaleInScaleTint;
+      ctx.fillRect(px, py, pw, ph);
+    }
+
+    ctx.strokeStyle = isActive
+      ? theme.blackKeyBorderActive
+      : role === 'root'
+        ? theme.scaleRootBorder
+        : theme.blackKeyBorderRest;
     ctx.lineWidth = 1.25;
     ctx.strokeRect(px, py, pw, ph);
+
+    drawScaleDot(ctx, px + pw / 2, py + ph - 10, role, theme, true);
   }
 }
 
@@ -479,6 +535,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     prayingConfirmPulse,
     menuCursor,
     menuConfirmPulse,
+    scaleInfo,
     theme = PIANO_THEMES.ocean,
     nowMs,
   } = options;
@@ -487,7 +544,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
   ctx.fillRect(0, 0, width, height);
 
   drawWebcamLayer(ctx, video, mirrorCamera, projection);
-  drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, nowMs);
+  drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, scaleInfo, nowMs);
   drawSpatialFeedbackLayer(
     ctx,
     width,

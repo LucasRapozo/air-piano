@@ -8,6 +8,14 @@ import {
   type MenuBoundsRect,
   type MenuTargetRect,
 } from '@/core/gestures';
+import {
+  ChordDetector,
+  getScaleChromaSet,
+  type DetectedChord,
+  type ScaleChromaInfo,
+  type ScaleRoot,
+  type ScaleType,
+} from '@/core/music';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout, type PianoBox, type PianoKey } from '@/core/piano';
 import { HandTracker } from '@/core/vision';
 import { usePianoStore, type NumOctaves, type PianoConfig } from '@/store/usePianoStore';
@@ -33,6 +41,7 @@ export interface AirPianoLoopDeps {
   touchDetector?: TouchDetector;
   spatialGestureDetector?: SpatialGestureDetector;
   menuGestureController?: MenuGestureController;
+  chordDetector?: ChordDetector;
   audioEngine?: AudioEngine;
 }
 
@@ -55,6 +64,18 @@ function boxesEqual(a: PianoBox | null, b: PianoBox | null): boolean {
     return false;
   }
   return a.cx === b.cx && a.cy === b.cy && a.w === b.w && a.h === b.h;
+}
+
+function chordsEqual(a: DetectedChord, b: DetectedChord): boolean {
+  if (a.symbol !== b.symbol || a.notes.length !== b.notes.length) {
+    return false;
+  }
+  for (let i = 0; i < a.notes.length; i += 1) {
+    if (a.notes[i] !== b.notes[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function syncCanvasResolution(
@@ -135,6 +156,7 @@ export class AirPianoLoop {
   private readonly touchDetector: TouchDetector;
   private readonly spatialGestureDetector: SpatialGestureDetector;
   private readonly menuGestureController: MenuGestureController;
+  private readonly chordDetector: ChordDetector;
   private readonly audioEngine: AudioEngine;
 
   private canvas: HTMLCanvasElement | null = null;
@@ -153,6 +175,11 @@ export class AirPianoLoop {
   private lastNumOctaves: NumOctaves | null = null;
   private lastInvertKeys: boolean | null = null;
 
+  private cachedScaleInfo: ScaleChromaInfo = getScaleChromaSet('C', 'off');
+  private lastScaleRoot: ScaleRoot | null = null;
+  private lastScaleType: ScaleType | null = null;
+  private lastPublishedChord: DetectedChord = { symbol: null, notes: [] };
+
   private lastFingers: FingerSnapshot[] = [];
   private lastSpatialGesture: SpatialGestureVisualState | null = null;
   private prayingConfirmPulse: PrayingConfirmPulse | null = null;
@@ -166,6 +193,7 @@ export class AirPianoLoop {
     this.touchDetector = deps.touchDetector ?? new TouchDetector();
     this.spatialGestureDetector = deps.spatialGestureDetector ?? new SpatialGestureDetector();
     this.menuGestureController = deps.menuGestureController ?? new MenuGestureController();
+    this.chordDetector = deps.chordDetector ?? new ChordDetector();
     this.audioEngine = deps.audioEngine ?? new AudioEngine();
     this.audioEngine.setStatusListener((status) => {
       usePianoStore.getState().setSamplerStatus(status);
@@ -206,6 +234,9 @@ export class AirPianoLoop {
     const initialBox = usePianoStore.getState().pianoBox;
     this.activePianoBox = { ...initialBox };
     this.lastStorePianoBox = initialBox;
+    this.chordDetector.reset();
+    this.lastPublishedChord = { symbol: null, notes: [] };
+    usePianoStore.getState().setDetectedChord(this.lastPublishedChord);
 
     this.canvas = canvas;
     this.ctx = ctx;
@@ -229,6 +260,12 @@ export class AirPianoLoop {
     this.touchDetector.reset();
     this.spatialGestureDetector.reset();
     this.menuGestureController.reset();
+    this.chordDetector.reset();
+
+    if (this.lastPublishedChord.symbol !== null || this.lastPublishedChord.notes.length > 0) {
+      this.lastPublishedChord = { symbol: null, notes: [] };
+      usePianoStore.getState().setDetectedChord(this.lastPublishedChord);
+    }
 
     this.lastFingers = [];
     this.lastSpatialGesture = null;
@@ -244,6 +281,9 @@ export class AirPianoLoop {
     this.lastBaseOctave = null;
     this.lastNumOctaves = null;
     this.lastInvertKeys = null;
+    this.lastScaleRoot = null;
+    this.lastScaleType = null;
+    this.cachedScaleInfo = getScaleChromaSet('C', 'off');
 
     if (this.ctx && this.canvas) {
       this.ctx.clearRect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
@@ -279,6 +319,16 @@ export class AirPianoLoop {
     this.lastInvertKeys = config.invertKeys;
   }
 
+  private ensureScaleUpToDate(config: PianoConfig): void {
+    if (config.scaleRoot === this.lastScaleRoot && config.scaleType === this.lastScaleType) {
+      return;
+    }
+
+    this.cachedScaleInfo = getScaleChromaSet(config.scaleRoot, config.scaleType);
+    this.lastScaleRoot = config.scaleRoot;
+    this.lastScaleType = config.scaleType;
+  }
+
   private readonly tick = (nowMs: number): void => {
     if (!this.running || !this.canvas || !this.ctx) {
       return;
@@ -307,6 +357,7 @@ export class AirPianoLoop {
     });
 
     this.ensureLayoutUpToDate(config);
+    this.ensureScaleUpToDate(config);
 
     const video = this.handTracker.getVideoElement();
     const projection = computeCoverProjection(
@@ -367,6 +418,7 @@ export class AirPianoLoop {
       };
 
       this.ensureLayoutUpToDate(config);
+      this.ensureScaleUpToDate(config);
 
       const canvasRect = this.canvas.getBoundingClientRect();
       const overlayRect = this.cursorCanvas
@@ -437,10 +489,17 @@ export class AirPianoLoop {
 
         for (const event of touchResult.events) {
           this.audioEngine.triggerNote(event.note);
+          this.chordDetector.recordNote(event.note, nowMs);
           this.activeKeyUntil.set(event.note, nowMs + KEY_HIGHLIGHT_DURATION_MS);
           this.fingerPulseUntil.set(event.fingerId, nowMs + FINGER_PULSE_DURATION_MS);
         }
       }
+    }
+
+    const evaluatedChord = this.chordDetector.evaluate(nowMs);
+    if (!chordsEqual(evaluatedChord, this.lastPublishedChord)) {
+      this.lastPublishedChord = evaluatedChord;
+      usePianoStore.getState().setDetectedChord(evaluatedChord);
     }
 
     if (this.prayingConfirmPulse && nowMs >= this.prayingConfirmPulse.expiresAtMs) {
@@ -468,6 +527,7 @@ export class AirPianoLoop {
       prayingConfirmPulse: this.prayingConfirmPulse,
       menuCursor: this.cursorCtx ? null : this.lastMenuCursor,
       menuConfirmPulse: this.cursorCtx ? null : this.menuConfirmPulse,
+      scaleInfo: this.cachedScaleInfo,
       theme,
       nowMs,
     });

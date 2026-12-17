@@ -14,6 +14,11 @@ export interface PianoThemePalette {
   readonly blackKeyActive: string;
   readonly blackKeyBorderRest: string;
   readonly blackKeyBorderActive: string;
+  readonly scaleRootTint: string;
+  readonly scaleRootBorder: string;
+  readonly scaleRootDot: string;
+  readonly scaleInScaleTint: string;
+  readonly scaleInScaleDot: string;
   readonly fingerHover: string;
   readonly fingerPulse: string;
   readonly fingerPulseHalo: string;
@@ -39,6 +44,11 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     blackKeyActive: 'rgba(14, 165, 233, 0.95)',
     blackKeyBorderRest: 'rgba(186, 230, 253, 0.3)',
     blackKeyBorderActive: 'rgba(125, 211, 252, 0.98)',
+    scaleRootTint: 'rgba(14, 165, 233, 0.24)',
+    scaleRootBorder: 'rgba(56, 189, 248, 0.9)',
+    scaleRootDot: '#0ea5e9',
+    scaleInScaleTint: 'rgba(56, 189, 248, 0.1)',
+    scaleInScaleDot: 'rgba(56, 189, 248, 0.78)',
     fingerHover: '#7dd3fc',
     fingerPulse: '#38bdf8',
     fingerPulseHalo: 'rgba(56, 189, 248, 0.35)',
@@ -62,6 +72,11 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     blackKeyActive: 'rgba(245, 158, 11, 0.95)',
     blackKeyBorderRest: 'rgba(253, 230, 138, 0.32)',
     blackKeyBorderActive: 'rgba(253, 224, 71, 0.98)',
+    scaleRootTint: 'rgba(245, 158, 11, 0.24)',
+    scaleRootBorder: 'rgba(251, 191, 36, 0.9)',
+    scaleRootDot: '#f59e0b',
+    scaleInScaleTint: 'rgba(251, 191, 36, 0.1)',
+    scaleInScaleDot: 'rgba(251, 191, 36, 0.8)',
     fingerHover: '#fcd34d',
     fingerPulse: '#f59e0b',
     fingerPulseHalo: 'rgba(245, 158, 11, 0.35)',
@@ -85,6 +100,11 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     blackKeyActive: 'rgba(168, 85, 247, 0.95)',
     blackKeyBorderRest: 'rgba(221, 214, 254, 0.32)',
     blackKeyBorderActive: 'rgba(233, 213, 255, 0.98)',
+    scaleRootTint: 'rgba(168, 85, 247, 0.24)',
+    scaleRootBorder: 'rgba(192, 132, 252, 0.9)',
+    scaleRootDot: '#a855f7',
+    scaleInScaleTint: 'rgba(192, 132, 252, 0.1)',
+    scaleInScaleDot: 'rgba(192, 132, 252, 0.8)',
     fingerHover: '#d8b4fe',
     fingerPulse: '#a855f7',
     fingerPulseHalo: 'rgba(168, 85, 247, 0.35)',
@@ -108,6 +128,11 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     blackKeyActive: 'rgba(16, 185, 129, 0.95)',
     blackKeyBorderRest: 'rgba(167, 243, 208, 0.3)',
     blackKeyBorderActive: 'rgba(167, 243, 208, 0.98)',
+    scaleRootTint: 'rgba(16, 185, 129, 0.24)',
+    scaleRootBorder: 'rgba(52, 211, 153, 0.9)',
+    scaleRootDot: '#10b981',
+    scaleInScaleTint: 'rgba(52, 211, 153, 0.1)',
+    scaleInScaleDot: 'rgba(52, 211, 153, 0.8)',
     fingerHover: '#6ee7b7',
     fingerPulse: '#10b981',
     fingerPulseHalo: 'rgba(16, 185, 129, 0.35)',
