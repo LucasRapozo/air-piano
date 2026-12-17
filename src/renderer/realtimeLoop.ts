@@ -19,7 +19,15 @@ import {
   type ScaleType,
 } from '@/core/music';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout, type PianoBox, type PianoKey } from '@/core/piano';
-import { LocalMediaRecorder, type RecordingMode, type RecordingResult } from '@/core/recorder';
+import {
+  DEFAULT_MAX_RECORDING_HEIGHT,
+  DEFAULT_MAX_RECORDING_WIDTH,
+  DEFAULT_VIDEO_CAPTURE_FPS,
+  LocalMediaRecorder,
+  computeRecordingDimensions,
+  type RecordingMode,
+  type RecordingResult,
+} from '@/core/recorder';
 import { HandTracker } from '@/core/vision';
 import { usePianoStore, type NumOctaves, type PianoConfig } from '@/store/usePianoStore';
 import {
@@ -173,6 +181,10 @@ export class AirPianoLoop {
   private ctx: CanvasRenderingContext2D | null = null;
   private cursorCanvas: HTMLCanvasElement | null = null;
   private cursorCtx: CanvasRenderingContext2D | null = null;
+  private recordingCanvas: HTMLCanvasElement | null = null;
+  private recordingCtx: CanvasRenderingContext2D | null = null;
+  private isVideoRecording = false;
+  private lastRecordingDrawMs = Number.NEGATIVE_INFINITY;
   private rafId: number | null = null;
   private running = false;
   private lifecycleToken = 0;
@@ -337,16 +349,33 @@ export class AirPianoLoop {
     const targetMode = mode ?? store.recordingMode;
     const audioStream = this.audioEngine.getAudioStream();
 
-    this.mediaRecorder.start({
-      mode: targetMode,
-      canvas: targetMode === 'video' ? this.canvas : null,
-      audioStream,
-    });
+    let captureSource: HTMLCanvasElement | null = null;
+    if (targetMode === 'video') {
+      captureSource = this.prepareRecordingCanvas() ?? this.canvas;
+    }
+
+    try {
+      this.mediaRecorder.start({
+        mode: targetMode,
+        canvas: captureSource,
+        audioStream,
+        videoFps: DEFAULT_VIDEO_CAPTURE_FPS,
+      });
+    } catch (error) {
+      this.releaseRecordingCanvas();
+      throw error;
+    }
+
+    if (targetMode === 'video') {
+      this.isVideoRecording = this.recordingCanvas !== null && this.recordingCtx !== null;
+      this.lastRecordingDrawMs = typeof performance !== 'undefined' ? performance.now() : 0;
+    }
     store.setRecordingState(true, Date.now());
   }
 
   async stopRecording(): Promise<RecordingResult | null> {
     if (!this.mediaRecorder.isRecording()) {
+      this.releaseRecordingCanvas();
       usePianoStore.getState().setRecordingState(false, null);
       return null;
     }
@@ -354,6 +383,7 @@ export class AirPianoLoop {
     try {
       return await this.mediaRecorder.stop();
     } finally {
+      this.releaseRecordingCanvas();
       usePianoStore.getState().setRecordingState(false, null);
     }
   }
@@ -382,6 +412,7 @@ export class AirPianoLoop {
       this.fpsListener?.(null);
     }
 
+    this.releaseRecordingCanvas();
     this.mediaRecorder.dispose();
     this.unsubscribeMidiOutputs?.();
     this.unsubscribeMidiOutputs = null;
@@ -437,6 +468,52 @@ export class AirPianoLoop {
     this.ctx = null;
     this.cursorCanvas = null;
     this.cursorCtx = null;
+  }
+
+  private prepareRecordingCanvas(): HTMLCanvasElement | null {
+    if (!this.canvas || typeof document === 'undefined') {
+      return this.canvas;
+    }
+
+    const sourceWidth = this.canvas.width > 0 ? this.canvas.width : this.canvas.clientWidth;
+    const sourceHeight = this.canvas.height > 0 ? this.canvas.height : this.canvas.clientHeight;
+    const { width, height } = computeRecordingDimensions(
+      sourceWidth,
+      sourceHeight,
+      DEFAULT_MAX_RECORDING_WIDTH,
+      DEFAULT_MAX_RECORDING_HEIGHT,
+    );
+
+    if (width <= 0 || height <= 0) {
+      return this.canvas;
+    }
+
+    const recordingCanvas = document.createElement('canvas');
+    recordingCanvas.width = width;
+    recordingCanvas.height = height;
+    const recordingCtx =
+      recordingCanvas.getContext('2d', { alpha: false }) ?? recordingCanvas.getContext('2d');
+    if (!recordingCtx) {
+      recordingCanvas.width = 0;
+      recordingCanvas.height = 0;
+      return this.canvas;
+    }
+
+    recordingCtx.drawImage(this.canvas, 0, 0, width, height);
+    this.recordingCanvas = recordingCanvas;
+    this.recordingCtx = recordingCtx;
+    return recordingCanvas;
+  }
+
+  private releaseRecordingCanvas(): void {
+    this.isVideoRecording = false;
+    this.lastRecordingDrawMs = Number.NEGATIVE_INFINITY;
+    if (this.recordingCanvas) {
+      this.recordingCanvas.width = 0;
+      this.recordingCanvas.height = 0;
+      this.recordingCanvas = null;
+    }
+    this.recordingCtx = null;
   }
 
   private ensureLayoutUpToDate(config: PianoConfig): void {
@@ -803,6 +880,20 @@ export class AirPianoLoop {
       theme,
       nowMs,
     });
+
+    if (this.isVideoRecording && this.recordingCanvas && this.recordingCtx && this.canvas) {
+      const minIntervalMs = 1000 / DEFAULT_VIDEO_CAPTURE_FPS - 2;
+      if (nowMs - this.lastRecordingDrawMs >= minIntervalMs) {
+        this.recordingCtx.drawImage(
+          this.canvas,
+          0,
+          0,
+          this.recordingCanvas.width,
+          this.recordingCanvas.height,
+        );
+        this.lastRecordingDrawMs = nowMs;
+      }
+    }
 
     if (this.cursorCtx && cursorSurface) {
       renderMenuCursorOverlay(

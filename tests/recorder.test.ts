@@ -6,6 +6,7 @@ import {
   selectSupportedMimeType,
   type MediaRecorderDataEventLike,
   type MediaRecorderLike,
+  type MediaRecorderOptionsLike,
   type MediaStreamLike,
   type MediaTrackLike,
   type RecordingCanvasSource,
@@ -70,7 +71,7 @@ function createMockRecorderEnv(supportedMimes: readonly string[]) {
     startCalls: Array<number | undefined> = [];
     autoEmitStopOnStop = true;
 
-    constructor(stream: MediaStreamLike, options?: { mimeType?: string }) {
+    constructor(stream: MediaStreamLike, options?: MediaRecorderOptionsLike) {
       this.stream = stream;
       this.mimeType = options?.mimeType ?? '';
       createdRecorders.push(this);
@@ -114,7 +115,9 @@ function createMockRecorderEnv(supportedMimes: readonly string[]) {
 
 describe('recorder MIME & filename helpers', () => {
   it('selects supported MIME types in priority order for video and audio modes', () => {
-    expect(selectSupportedMimeType('video', () => true)).toBe('video/webm;codecs=vp9,opus');
+    expect(selectSupportedMimeType('video', () => true)).toBe(
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    );
     expect(selectSupportedMimeType('video', (mime) => mime === 'video/webm;codecs=vp8,opus')).toBe(
       'video/webm;codecs=vp8,opus',
     );

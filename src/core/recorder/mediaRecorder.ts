@@ -1,10 +1,16 @@
 export type RecordingMode = 'video' | 'audio';
 
-export const DEFAULT_VIDEO_CAPTURE_FPS = 30;
-export const DEFAULT_RECORDER_TIMESLICE_MS = 250;
+export const DEFAULT_VIDEO_CAPTURE_FPS = 24;
+export const DEFAULT_RECORDER_TIMESLICE_MS = 1000;
+export const DEFAULT_VIDEO_BITS_PER_SECOND = 2_500_000;
+export const DEFAULT_AUDIO_BITS_PER_SECOND = 128_000;
+export const DEFAULT_MAX_RECORDING_WIDTH = 1280;
+export const DEFAULT_MAX_RECORDING_HEIGHT = 720;
 
 export const VIDEO_MIME_CANDIDATES = [
-  'video/webm;codecs=vp9,opus',
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4',
+  'video/webm;codecs=h264,opus',
   'video/webm;codecs=vp8,opus',
   'video/webm',
 ] as const;
@@ -14,6 +20,45 @@ export const AUDIO_MIME_CANDIDATES = [
   'audio/webm',
   'audio/ogg;codecs=opus',
 ] as const;
+
+export interface RecordingDimensions {
+  width: number;
+  height: number;
+}
+
+function toEvenRecordingDimension(value: number): number {
+  if (value >= 2) {
+    return Math.floor((value + 1e-9) / 2) * 2;
+  }
+  return Math.max(1, Math.round(value));
+}
+
+export function computeRecordingDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  maxWidth: number = DEFAULT_MAX_RECORDING_WIDTH,
+  maxHeight: number = DEFAULT_MAX_RECORDING_HEIGHT,
+): RecordingDimensions {
+  if (
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    sourceWidth <= 0 ||
+    sourceHeight <= 0
+  ) {
+    return { width: 0, height: 0 };
+  }
+
+  const safeMaxW =
+    Number.isFinite(maxWidth) && maxWidth >= 2 ? maxWidth : DEFAULT_MAX_RECORDING_WIDTH;
+  const safeMaxH =
+    Number.isFinite(maxHeight) && maxHeight >= 2 ? maxHeight : DEFAULT_MAX_RECORDING_HEIGHT;
+
+  const scale = Math.min(1, safeMaxW / sourceWidth, safeMaxH / sourceHeight);
+  return {
+    width: toEvenRecordingDimension(sourceWidth * scale),
+    height: toEvenRecordingDimension(sourceHeight * scale),
+  };
+}
 
 export interface MediaTrackLike {
   stop?: () => void;
@@ -44,8 +89,14 @@ export interface MediaRecorderLike {
   stop: () => void;
 }
 
+export interface MediaRecorderOptionsLike {
+  mimeType?: string;
+  videoBitsPerSecond?: number;
+  audioBitsPerSecond?: number;
+}
+
 export interface MediaRecorderConstructorLike {
-  new (stream: MediaStreamLike, options?: { mimeType?: string }): MediaRecorderLike;
+  new (stream: MediaStreamLike, options?: MediaRecorderOptionsLike): MediaRecorderLike;
   isTypeSupported?: (mimeType: string) => boolean;
 }
 
@@ -56,6 +107,9 @@ export interface StartRecordingOptions {
   canvas?: RecordingCanvasSource | null;
   audioStream?: MediaStreamLike | null;
   videoFps?: number;
+  videoBitsPerSecond?: number;
+  audioBitsPerSecond?: number;
+  timesliceMs?: number;
 }
 
 export interface RecordingResult {
@@ -176,6 +230,7 @@ export class LocalMediaRecorder {
   private recorder: MediaRecorderLike | null = null;
   private chunks: Blob[] = [];
   private ownedTracks: MediaTrackLike[] = [];
+  private activeMode: RecordingMode | null = null;
   private activeMimeType: string | null = null;
   private startedAtMs: number | null = null;
   private pendingStopPromise: Promise<RecordingResult> | null = null;
@@ -252,11 +307,19 @@ export class LocalMediaRecorder {
           : undefined;
       const negotiatedMime = selectSupportedMimeType(options.mode, isSupportedFn);
       const fallbackMime = options.mode === 'video' ? 'video/webm' : 'audio/webm';
+      const recorderOptions: MediaRecorderOptionsLike = {
+        audioBitsPerSecond: options.audioBitsPerSecond ?? DEFAULT_AUDIO_BITS_PER_SECOND,
+      };
+      if (options.mode === 'video') {
+        recorderOptions.videoBitsPerSecond =
+          options.videoBitsPerSecond ?? DEFAULT_VIDEO_BITS_PER_SECOND;
+      }
+      if (negotiatedMime) {
+        recorderOptions.mimeType = negotiatedMime;
+      }
 
       const combinedStream = new StreamCtor(collectedTracks);
-      const recorder = negotiatedMime
-        ? new RecorderCtor(combinedStream, { mimeType: negotiatedMime })
-        : new RecorderCtor(combinedStream);
+      const recorder = new RecorderCtor(combinedStream, recorderOptions);
 
       const resolvedMime =
         recorder.mimeType && recorder.mimeType.trim().length > 0
@@ -265,6 +328,7 @@ export class LocalMediaRecorder {
 
       this.chunks = [];
       this.ownedTracks = ownedTracks;
+      this.activeMode = options.mode;
       this.activeMimeType = resolvedMime;
       this.startedAtMs = this.now();
       this.recorder = recorder;
@@ -275,7 +339,7 @@ export class LocalMediaRecorder {
         }
       };
 
-      recorder.start(DEFAULT_RECORDER_TIMESLICE_MS);
+      recorder.start(options.timesliceMs ?? DEFAULT_RECORDER_TIMESLICE_MS);
     } catch (error) {
       stopTracks(ownedTracks);
       this.resetSessionState();
@@ -306,10 +370,11 @@ export class LocalMediaRecorder {
 
       recorder.onstop = () => {
         const chunksSnapshot = [...this.chunks];
+        const fallbackMime = this.activeMode === 'audio' ? 'audio/webm' : 'video/webm';
         const mimeType =
           recorder.mimeType && recorder.mimeType.trim().length > 0
             ? recorder.mimeType
-            : (this.activeMimeType ?? 'video/webm');
+            : (this.activeMimeType ?? fallbackMime);
         const startedAt = this.startedAtMs ?? this.now();
         const durationMs = Math.max(0, Math.round(this.now() - startedAt));
 
@@ -377,6 +442,7 @@ export class LocalMediaRecorder {
     this.recorder = null;
     this.chunks = [];
     this.ownedTracks = [];
+    this.activeMode = null;
     this.activeMimeType = null;
     this.startedAtMs = null;
     this.pendingStopPromise = null;
