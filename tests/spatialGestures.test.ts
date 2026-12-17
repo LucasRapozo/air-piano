@@ -421,4 +421,34 @@ describe('SpatialGestureDetector', () => {
     expect(pinchEngaged.doublePinch.active).toBe(true);
     expect(pinchEngaged.openPalm.active).toBe(false);
   });
+
+  it('handles backward timestamps, large time gaps during active drag, and reset()', () => {
+    const detector = new SpatialGestureDetector({ maxGapMs: 500 });
+    const pinchPair = [
+      createSpatialHand({ id: 'Left', posture: 'pinch', pinchX: 0.25, pinchY: 0.55 }),
+      createSpatialHand({ id: 'Right', posture: 'pinch', pinchX: 0.75, pinchY: 0.55 }),
+    ];
+
+    detector.update(pinchPair, DEFAULT_PIANO_BOX, 100);
+    const active = detector.update(pinchPair, DEFAULT_PIANO_BOX, 220);
+    expect(active.doublePinch.active).toBe(true);
+
+    // Out-of-order / non-finite timestamp preserves suppression without corrupting state
+    const backward = detector.update(pinchPair, active.nextBox ?? DEFAULT_PIANO_BOX, 200);
+    expect(backward.doublePinch.active).toBe(false);
+    expect(backward.suppressTouch).toBe(true);
+
+    // Large timestamp gap commits active drag cleanly
+    const afterGap = detector.update([], active.nextBox ?? DEFAULT_PIANO_BOX, 1200);
+    expect(afterGap.doublePinch.endedThisFrame).toBe(true);
+    expect(afterGap.committedBox).toEqual(active.nextBox);
+
+    // reset() clears cooldowns and in-flight state
+    const palm = createSpatialHand({ id: 'Right', posture: 'openPalm', palmX: 0.5, palmY: 0.55 });
+    detector.update([palm], DEFAULT_PIANO_BOX, 1300);
+    detector.reset();
+    const fresh = detector.update([palm], DEFAULT_PIANO_BOX, 50);
+    expect(fresh.openPalm.active).toBe(true);
+    expect(fresh.openPalm.progress).toBe(0);
+  });
 });

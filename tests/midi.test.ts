@@ -203,4 +203,34 @@ describe('MidiController', () => {
     vi.advanceTimersByTime(1000);
     expect(port.send).toHaveBeenCalledTimes(6);
   });
+
+  it('flushes active notes when switching outputs and handles send errors or empty port names safely', async () => {
+    vi.useFakeTimers();
+
+    const portA = createMockPort('out-1', '');
+    const portB = createMockPort('out-2', 'External Piano');
+    const { requestMIDIAccess } = createMockMidiEnvironment([portA, portB]);
+    const controller = new MidiController({ requestMIDIAccess });
+
+    const outputs = await controller.connect();
+    expect(outputs[0]?.name).toBe('MIDI Output');
+    expect(controller.selectOutput('non-existent')).toBe(false);
+
+    controller.selectOutput('out-1');
+    expect(controller.sendNote('C4')).toBe(true);
+
+    // Switching ports flushes active Note Off on portA immediately
+    expect(controller.selectOutput('out-2')).toBe(true);
+    expect(portA.send).toHaveBeenCalledWith([MIDI_NOTE_OFF, 60, 0]);
+
+    // Simulated unplugged port send throws -> sendNote returns false cleanly
+    portB.send.mockImplementation(() => {
+      throw new Error('Port unavailable');
+    });
+    expect(controller.sendNote('E4')).toBe(false);
+
+    expect(controller.selectOutput(null)).toBe(true);
+    expect(controller.getSelectedOutputId()).toBeNull();
+    controller.dispose();
+  });
 });

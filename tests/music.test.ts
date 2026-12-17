@@ -49,6 +49,7 @@ describe('music scales', () => {
     expect(getKeyScaleRole('G3', cMajor)).toBe('in-scale');
     expect(getKeyScaleRole('F#4', cMajor)).toBe('none');
     expect(getKeyScaleRole('C#4', cMajor)).toBe('none');
+    expect(getKeyScaleRole('INVALID', cMajor)).toBe('none');
   });
 });
 

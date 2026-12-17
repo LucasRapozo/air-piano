@@ -388,6 +388,32 @@ describe('AudioEngine', () => {
     expect(streamDest?.disconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('recovers smoothly to fallback synth if sampler throws at trigger time and guards repeated unlock()', async () => {
+    const engine = new AudioEngine();
+    expect(engine.triggerNote('C4')).toBeUndefined();
+
+    await engine.unlock();
+    // Repeated unlock() is a no-op
+    await engine.unlock();
+    expect(toneMocks.state.start).toHaveBeenCalledTimes(1);
+
+    const sampler = toneMocks.state.samplerInstances[0];
+    const fallbackSynth = toneMocks.state.polySynthInstances[0];
+    sampler?.options.onload?.();
+    expect(engine.getSamplerStatus()).toBe('ready');
+
+    toneMocks.state.throwOnSamplerTrigger = true;
+    engine.triggerNote('C4');
+    expect(engine.getSamplerStatus()).toBe('fallback');
+    expect(fallbackSynth?.triggerAttackRelease).toHaveBeenCalledTimes(1);
+
+    // Late error after fallback transition or non-finite wet stays safe
+    engine.syncConfig({ preset: 'classic', reverbOn: true, reverbWet: Number.NaN });
+    expect(toneMocks.state.reverbInstances[0]?.wet.value).toBe(0.35);
+
+    engine.dispose();
+  });
+
   it('disposes all audio nodes and resets status to idle', async () => {
     const statuses: AudioSamplerStatus[] = [];
     const engine = new AudioEngine({

@@ -269,4 +269,70 @@ describe('MenuGestureController', () => {
     expect(interrupted.suppressTouch).toBe(false);
     expect(interrupted.triggeredTargetId).toBeNull();
   });
+
+  it('handles edge cases: zero dwell trigger, multiple hands, invalid timestamps, incomplete hands, and reset()', () => {
+    const instantController = new MenuGestureController({ dwellMs: 0 });
+    const handHigh = createMenuHand('Right', 150, 40);
+    const handLow = createMenuHand('Left', 300, 120);
+
+    // Invalid timestamp and malformed hand safely return inactive result
+    expect(
+      instantController.update({
+        hands: [{ id: 'Bad', landmarks: [] }],
+        targets,
+        menuBounds,
+        timestampMs: Number.NaN,
+        enabled: true,
+        spatialGestureActive: false,
+      }).isOverMenu,
+    ).toBe(false);
+
+    // Malformed hand + no valid candidates resets state
+    expect(
+      instantController.update({
+        hands: [{ id: 'Bad', landmarks: [{ x: 0, y: 0 }] }],
+        targets,
+        menuBounds,
+        timestampMs: 10,
+        enabled: true,
+        spatialGestureActive: false,
+      }).isOverMenu,
+    ).toBe(false);
+
+    // When multiple hands are passed, prefers candidate over the menu
+    const multiHand = instantController.update({
+      hands: [handLow, handHigh],
+      targets,
+      menuBounds,
+      timestampMs: 20,
+      enabled: true,
+      spatialGestureActive: false,
+    });
+    expect(multiHand.triggeredTargetId).toBe('preset-classic');
+    expect(multiHand.progress).toBe(1);
+
+    // Backward timestamp inside cooldown returns inactive
+    expect(
+      instantController.update({
+        hands: [handHigh],
+        targets,
+        menuBounds,
+        timestampMs: 5,
+        enabled: true,
+        spatialGestureActive: false,
+      }).isOverMenu,
+    ).toBe(false);
+
+    // reset() clears cooldown and hover state
+    instantController.reset();
+    const afterReset = instantController.update({
+      hands: [handHigh],
+      targets,
+      menuBounds,
+      timestampMs: 25,
+      enabled: true,
+      spatialGestureActive: false,
+    });
+    expect(afterReset.triggeredTargetId).toBe('preset-classic');
+  });
 });

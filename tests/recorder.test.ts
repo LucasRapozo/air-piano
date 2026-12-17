@@ -137,6 +137,7 @@ describe('recorder MIME & filename helpers', () => {
     expect(buildRecordingFilename('audio/ogg;codecs=opus', fixedDate)).toBe(
       'air-piano-20261217-090503.ogg',
     );
+    expect(buildRecordingFilename('video/mp4', fixedDate)).toBe('air-piano-20261217-090503.mp4');
   });
 });
 
@@ -267,5 +268,42 @@ describe('LocalMediaRecorder', () => {
     expect(recorder.isRecording()).toBe(false);
     expect(recorder.getActiveMimeType()).toBeNull();
     expect(videoTrack.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects cleanly on recorder onerror and deduplicates concurrent stop() calls', async () => {
+    const { MockMediaRecorder, MockStreamCtor, createdRecorders } = createMockRecorderEnv([
+      'video/webm',
+    ]);
+    const recorder = new LocalMediaRecorder({
+      mediaRecorderCtor: MockMediaRecorder,
+      mediaStreamCtor: MockStreamCtor,
+    });
+
+    const videoTrack = createMockTrack('video');
+    const audioTrackNoClone: MediaTrackLike = { stop: vi.fn<() => void>() };
+    const canvasSource: RecordingCanvasSource = {
+      captureStream: () => new MockMediaStream([videoTrack]),
+    };
+
+    recorder.start({
+      mode: 'video',
+      canvas: canvasSource,
+      audioStream: new MockMediaStream([audioTrackNoClone]),
+    });
+
+    const mockRec = createdRecorders[0];
+    expect(mockRec).toBeDefined();
+    if (mockRec) {
+      mockRec.autoEmitStopOnStop = false;
+    }
+
+    const stopA = recorder.stop();
+    const stopB = recorder.stop();
+    expect(stopA).toBe(stopB);
+
+    mockRec?.onerror?.(new Event('error'));
+    await expect(stopA).rejects.toThrow(/Falha ao finalizar/);
+    expect(videoTrack.stop).toHaveBeenCalledTimes(1);
+    expect(audioTrackNoClone.stop).not.toHaveBeenCalled();
   });
 });

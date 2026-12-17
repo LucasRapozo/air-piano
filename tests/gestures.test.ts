@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_COOLDOWN_MS,
+  OneEuroFilter,
+  Point2DFilter,
   TouchDetector,
   type HandLandmarksInput,
   type LandmarkPoint,
@@ -299,5 +301,53 @@ describe('TouchDetector', () => {
       expect(Number.isFinite(finger.y)).toBe(true);
       expect(Number.isFinite(finger.vyRel)).toBe(true);
     }
+
+    // Non-finite timestamp, incomplete landmarks, and reset()
+    expect(detector.update([], keys, Number.NaN, 0.35)).toEqual({ events: [], fingers: [] });
+    expect(
+      detector.update([{ id: 'Short', landmarks: [{ x: 0.5, y: 0.5 }] }], keys, 120, 0.35).fingers,
+    ).toHaveLength(0);
+    expect(
+      detector.update([createSyntheticHand('BadWrist', Number.NaN, c4X, keyTopY)], keys, 130, 0.35)
+        .fingers,
+    ).toHaveLength(0);
+
+    detector.reset();
+    expect(detector.update([], keys, 140, 0.35).fingers).toHaveLength(0);
+  });
+});
+
+describe('OneEuroFilter and Point2DFilter', () => {
+  it('filters signals smoothly, guards non-finite or non-positive inputs, and supports reset()', () => {
+    const filter = new OneEuroFilter({ minCutoff: 2.0, beta: 4.0, dCutoff: 1.0 });
+
+    // Non-finite initial value returns 0
+    expect(filter.filter(Number.NaN, 0.016)).toBe(0);
+
+    // First valid sample passes through untouched
+    expect(filter.filter(1.0, 0.016)).toBe(1.0);
+
+    // Non-positive dt returns previous filtered value
+    expect(filter.filter(2.0, 0)).toBe(1.0);
+
+    // Non-finite sample falls back to previous filtered value
+    expect(filter.filter(Number.POSITIVE_INFINITY, 0.016)).toBe(1.0);
+
+    // Valid step moves toward target smoothly
+    const next = filter.filter(2.0, 0.016);
+    expect(next).toBeGreaterThan(1.0);
+    expect(next).toBeLessThan(2.0);
+
+    filter.reset();
+    expect(filter.filter(5.0, 0.016)).toBe(5.0);
+
+    const pointFilter = new Point2DFilter();
+    expect(pointFilter.filter(0.2, 0.8, 0.016)).toEqual({ x: 0.2, y: 0.8 });
+    const moved = pointFilter.filter(0.6, 0.4, 0.016);
+    expect(moved.x).toBeGreaterThan(0.2);
+    expect(moved.y).toBeLessThan(0.8);
+
+    pointFilter.reset();
+    expect(pointFilter.filter(0.9, 0.1, 0.016)).toEqual({ x: 0.9, y: 0.1 });
   });
 });
