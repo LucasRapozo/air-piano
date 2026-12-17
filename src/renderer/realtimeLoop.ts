@@ -24,6 +24,7 @@ import { usePianoStore, type NumOctaves, type PianoConfig } from '@/store/usePia
 import {
   computeCoverProjection,
   projectLandmarkToCanvasNormalized,
+  projectNormalizedToViewport,
   renderFrame,
   renderMenuCursorOverlay,
   type AnchorConfirmPulse,
@@ -204,6 +205,8 @@ export class AirPianoLoop {
   private lastBaseOctave: number | null = null;
   private lastNumOctaves: NumOctaves | null = null;
   private lastInvertKeys: boolean | null = null;
+  private lastMirrorCamera: boolean | null = null;
+  private lastFlipCameraVertical: boolean | null = null;
 
   private cachedScaleInfo: ScaleChromaInfo = getScaleChromaSet('C', 'off');
   private lastScaleRoot: ScaleRoot | null = null;
@@ -416,6 +419,8 @@ export class AirPianoLoop {
     this.lastBaseOctave = null;
     this.lastNumOctaves = null;
     this.lastInvertKeys = null;
+    this.lastMirrorCamera = null;
+    this.lastFlipCameraVertical = null;
     this.lastScaleRoot = null;
     this.lastScaleType = null;
     this.cachedScaleInfo = getScaleChromaSet('C', 'off');
@@ -579,6 +584,22 @@ export class AirPianoLoop {
     const config = usePianoStore.getState();
     const theme = getPianoTheme(config.theme);
 
+    const orientationChanged =
+      (this.lastMirrorCamera !== null && config.mirrorCamera !== this.lastMirrorCamera) ||
+      (this.lastFlipCameraVertical !== null &&
+        config.flipCameraVertical !== this.lastFlipCameraVertical);
+    this.lastMirrorCamera = config.mirrorCamera;
+    this.lastFlipCameraVertical = config.flipCameraVertical;
+
+    if (orientationChanged) {
+      this.touchDetector.reset();
+      this.spatialGestureDetector.reset();
+      this.menuGestureController.reset();
+      this.lastFingers = [];
+      this.lastSpatialGesture = null;
+      this.lastMenuCursor = null;
+    }
+
     if (config.pianoBox !== this.lastStorePianoBox) {
       this.activePianoBox = { ...config.pianoBox };
       this.lastStorePianoBox = config.pianoBox;
@@ -619,6 +640,7 @@ export class AirPianoLoop {
             point.y,
             config.mirrorCamera,
             projection,
+            config.flipCameraVertical,
           );
           return {
             x: projected.x,
@@ -672,11 +694,18 @@ export class AirPianoLoop {
         menuEnabled && layoutSnapshot
           ? projectedHands.map((hand) => ({
               id: hand.id,
-              landmarks: hand.landmarks.map((point) => ({
-                x: layoutSnapshot.canvasRect.left + point.x * layoutSnapshot.canvasRect.width,
-                y: layoutSnapshot.canvasRect.top + point.y * layoutSnapshot.canvasRect.height,
-                z: point.z,
-              })),
+              landmarks: hand.landmarks.map((point) => {
+                const viewportPoint = projectNormalizedToViewport(
+                  point.x,
+                  point.y,
+                  layoutSnapshot.canvasRect,
+                );
+                return {
+                  x: viewportPoint.x,
+                  y: viewportPoint.y,
+                  z: point.z,
+                };
+              }),
             }))
           : [];
 
@@ -761,6 +790,7 @@ export class AirPianoLoop {
       height: cssHeight,
       video,
       mirrorCamera: config.mirrorCamera,
+      flipCameraVertical: config.flipCameraVertical,
       projection,
       pianoBox: this.activePianoBox,
       keys: this.cachedKeys,

@@ -16,6 +16,18 @@ export interface VideoProjection {
   canvasH: number;
 }
 
+export interface CameraOrientation {
+  mirrorCamera: boolean;
+  flipCameraVertical: boolean;
+}
+
+export interface ViewportRectLike {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface AnchorConfirmPulse {
   x: number;
   y: number;
@@ -47,6 +59,7 @@ export interface RenderFrameOptions {
   height: number;
   video: HTMLVideoElement | null;
   mirrorCamera: boolean;
+  flipCameraVertical?: boolean;
   projection: VideoProjection;
   pianoBox: PianoBox;
   keys: readonly PianoKey[];
@@ -95,25 +108,52 @@ export function computeCoverProjection(
   };
 }
 
+export function normalizeCameraPoint(
+  x: number,
+  y: number,
+  orientation: CameraOrientation,
+): { x: number; y: number } {
+  return {
+    x: orientation.mirrorCamera ? 1 - x : x,
+    y: orientation.flipCameraVertical ? 1 - y : y,
+  };
+}
+
 export function projectLandmarkToCanvasNormalized(
   x: number,
   y: number,
   mirrorCamera: boolean,
   projection: VideoProjection,
+  flipCameraVertical = false,
 ): { x: number; y: number } {
-  const mx = mirrorCamera ? 1 - x : x;
+  const { x: mx, y: my } = normalizeCameraPoint(x, y, {
+    mirrorCamera,
+    flipCameraVertical,
+  });
   const nx =
     projection.canvasW > 0 ? (projection.offsetX + mx * projection.drawW) / projection.canvasW : mx;
   const ny =
-    projection.canvasH > 0 ? (projection.offsetY + y * projection.drawH) / projection.canvasH : y;
+    projection.canvasH > 0 ? (projection.offsetY + my * projection.drawH) / projection.canvasH : my;
 
   return { x: nx, y: ny };
+}
+
+export function projectNormalizedToViewport(
+  nx: number,
+  ny: number,
+  rect: ViewportRectLike,
+): { x: number; y: number } {
+  return {
+    x: rect.left + nx * rect.width,
+    y: rect.top + ny * rect.height,
+  };
 }
 
 function drawWebcamLayer(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement | null,
   mirrorCamera: boolean,
+  flipCameraVertical: boolean,
   projection: VideoProjection,
 ): void {
   if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
@@ -121,9 +161,12 @@ function drawWebcamLayer(
   }
 
   ctx.save();
-  if (mirrorCamera) {
-    ctx.translate(projection.canvasW, 0);
-    ctx.scale(-1, 1);
+  if (mirrorCamera || flipCameraVertical) {
+    ctx.translate(
+      mirrorCamera ? projection.canvasW : 0,
+      flipCameraVertical ? projection.canvasH : 0,
+    );
+    ctx.scale(mirrorCamera ? -1 : 1, flipCameraVertical ? -1 : 1);
   }
   ctx.drawImage(video, projection.offsetX, projection.offsetY, projection.drawW, projection.drawH);
   ctx.restore();
@@ -529,6 +572,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     height,
     video,
     mirrorCamera,
+    flipCameraVertical = false,
     projection,
     pianoBox,
     keys,
@@ -547,7 +591,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
   ctx.fillStyle = '#020617';
   ctx.fillRect(0, 0, width, height);
 
-  drawWebcamLayer(ctx, video, mirrorCamera, projection);
+  drawWebcamLayer(ctx, video, mirrorCamera, flipCameraVertical, projection);
   drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, scaleInfo, nowMs);
   drawSpatialFeedbackLayer(
     ctx,
