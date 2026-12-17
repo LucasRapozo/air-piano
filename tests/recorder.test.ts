@@ -1,19 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PcmChunkPayload } from '@/core/audio';
 import {
   DEFAULT_AUDIO_BITS_PER_SECOND,
+  DEFAULT_KEYFRAME_INTERVAL_US,
+  DEFAULT_MAX_ENCODE_QUEUE_SIZE,
   DEFAULT_RECORDER_TIMESLICE_MS,
   DEFAULT_VIDEO_BITS_PER_SECOND,
   DEFAULT_VIDEO_CAPTURE_FPS,
   LocalMediaRecorder,
+  Mp4EncoderSession,
+  RecordingController,
+  WebCodecsMp4Recorder,
+  bindMp4EncoderWorker,
   buildRecordingFilename,
   computeRecordingDimensions,
+  formatRecordingFilename,
+  getH264CodecCandidates,
+  isWebCodecsRecordingSupported,
   selectSupportedMimeType,
+  shouldDropVideoFrame,
+  shouldInsertKeyFrame,
+  type AudioDataConstructorLike,
+  type AudioDataInitLike,
+  type AudioEncoderConstructorLike,
+  type CreatedVideoFrameLike,
   type MediaRecorderDataEventLike,
   type MediaRecorderLike,
   type MediaRecorderOptionsLike,
   type MediaStreamLike,
   type MediaTrackLike,
+  type Mp4MuxerConfig,
+  type Mp4MuxerHandle,
+  type Mp4WorkerRequest,
+  type Mp4WorkerResponse,
+  type Mp4WorkerScopeLike,
+  type OffscreenCaptureCanvas,
+  type OffscreenFallbackCanvas,
+  type RecorderVideoCanvasLike,
+  type RecorderWorkerLike,
   type RecordingCanvasSource,
+  type VideoEncoderConstructorLike,
+  type VideoFrameConstructorLike,
 } from '@/core/recorder';
 
 interface MockTrack extends MediaTrackLike {
@@ -395,5 +422,687 @@ describe('LocalMediaRecorder', () => {
     await expect(stopA).rejects.toThrow(/Falha ao finalizar/);
     expect(videoTrack.stop).toHaveBeenCalledTimes(1);
     expect(audioTrackNoClone.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('WebCodecs utils', () => {
+  it('checks all required WebCodecs APIs and Worker availability', () => {
+    const noopCtor = () => undefined;
+    expect(
+      isWebCodecsRecordingSupported({
+        VideoEncoder: noopCtor,
+        AudioEncoder: noopCtor,
+        VideoFrame: noopCtor,
+        AudioData: noopCtor,
+        Worker: noopCtor,
+      }),
+    ).toBe(true);
+
+    expect(
+      isWebCodecsRecordingSupported({
+        VideoEncoder: noopCtor,
+        AudioEncoder: noopCtor,
+        VideoFrame: noopCtor,
+        AudioData: undefined,
+        Worker: noopCtor,
+      }),
+    ).toBe(false);
+
+    expect(
+      isWebCodecsRecordingSupported({
+        VideoEncoder: noopCtor,
+        AudioEncoder: noopCtor,
+        VideoFrame: noopCtor,
+        AudioData: noopCtor,
+        Worker: undefined,
+      }),
+    ).toBe(false);
+  });
+
+  it('enforces backpressure drop threshold, H.264 profiles, keyframes and formatted filenames', () => {
+    expect(shouldDropVideoFrame(0)).toBe(false);
+    expect(shouldDropVideoFrame(DEFAULT_MAX_ENCODE_QUEUE_SIZE - 1)).toBe(false);
+    expect(shouldDropVideoFrame(DEFAULT_MAX_ENCODE_QUEUE_SIZE)).toBe(true);
+    expect(shouldDropVideoFrame(5)).toBe(true);
+    expect(shouldDropVideoFrame(-1)).toBe(false);
+
+    expect(getH264CodecCandidates(1280, 720)).toEqual([
+      'avc1.42001f',
+      'avc1.4d002a',
+      'avc1.42E01E',
+    ]);
+    expect(getH264CodecCandidates(1920, 1080)).toEqual([
+      'avc1.4d002a',
+      'avc1.64002a',
+      'avc1.42001f',
+    ]);
+
+    expect(shouldInsertKeyFrame(0, 0, 0)).toBe(true);
+    expect(shouldInsertKeyFrame(1, 500_000, 0)).toBe(false);
+    expect(shouldInsertKeyFrame(60, DEFAULT_KEYFRAME_INTERVAL_US, 0)).toBe(true);
+    expect(shouldInsertKeyFrame(61, DEFAULT_KEYFRAME_INTERVAL_US + 100_000, 2_000_000)).toBe(false);
+
+    const sampleDate = new Date(2026, 6, 4, 9, 8, 7);
+    expect(formatRecordingFilename('mp4', sampleDate)).toBe('air-piano-20260704-090807.mp4');
+    expect(formatRecordingFilename('webm', sampleDate)).toBe('air-piano-20260704-090807.webm');
+    expect(computeRecordingDimensions(1001, 701, 1280, 720)).toEqual({ width: 1000, height: 700 });
+  });
+});
+
+interface SessionMockHarness {
+  messages: Mp4WorkerResponse[];
+  videoConfigs: VideoEncoderConfig[];
+  audioConfigs: AudioEncoderConfig[];
+  encodedFrames: Array<{ frame: unknown; keyFrame: boolean }>;
+  encodedAudio: AudioDataInitLike[];
+  closedAudioDataCount: number;
+  muxerConfigs: Mp4MuxerConfig[];
+  muxerFinalizeCalls: number;
+  videoEncoderQueueSize: number;
+  triggerEncoderError: (err: Error) => void;
+  session: Mp4EncoderSession;
+}
+
+function createMp4SessionHarness(options?: {
+  hwAccelerated?: boolean;
+  audioSupported?: boolean;
+  videoSupported?: boolean;
+  throwOnHwProbe?: boolean;
+  outputBufferSize?: number;
+}): SessionMockHarness {
+  const hwAccelerated = options?.hwAccelerated ?? true;
+  const audioSupported = options?.audioSupported ?? true;
+  const videoSupported = options?.videoSupported ?? true;
+  const throwOnHwProbe = options?.throwOnHwProbe ?? false;
+  const outputBufferSize = options?.outputBufferSize ?? 64;
+
+  const messages: Mp4WorkerResponse[] = [];
+  const videoConfigs: VideoEncoderConfig[] = [];
+  const audioConfigs: AudioEncoderConfig[] = [];
+  const encodedFrames: Array<{ frame: unknown; keyFrame: boolean }> = [];
+  const encodedAudio: AudioDataInitLike[] = [];
+  const muxerConfigs: Mp4MuxerConfig[] = [];
+  let closedAudioDataCount = 0;
+  let muxerFinalizeCalls = 0;
+  let videoErrorCb: ((error: DOMException | Error) => void) | null = null;
+
+  const harness: SessionMockHarness = {
+    messages,
+    videoConfigs,
+    audioConfigs,
+    encodedFrames,
+    encodedAudio,
+    get closedAudioDataCount() {
+      return closedAudioDataCount;
+    },
+    muxerConfigs,
+    get muxerFinalizeCalls() {
+      return muxerFinalizeCalls;
+    },
+    videoEncoderQueueSize: 0,
+    triggerEncoderError: (err) => {
+      videoErrorCb?.(err);
+    },
+    session: undefined as unknown as Mp4EncoderSession,
+  };
+
+  class MockVideoEncoder {
+    state: CodecState = 'unconfigured';
+    readonly outputCb: (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => void;
+
+    get encodeQueueSize(): number {
+      return harness.videoEncoderQueueSize;
+    }
+
+    constructor(init: {
+      output: (chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata) => void;
+      error: (error: DOMException | Error) => void;
+    }) {
+      this.outputCb = init.output;
+      videoErrorCb = init.error;
+    }
+
+    static async isConfigSupported(config: VideoEncoderConfig): Promise<VideoEncoderSupport> {
+      if (throwOnHwProbe && config.hardwareAcceleration === 'prefer-hardware') {
+        throw new Error('hardware probe failed');
+      }
+      if (!videoSupported) {
+        return { supported: false, config };
+      }
+      if (config.hardwareAcceleration === 'prefer-hardware' && !hwAccelerated) {
+        return { supported: false, config };
+      }
+      return { supported: true, config };
+    }
+
+    configure(config: VideoEncoderConfig): void {
+      videoConfigs.push(config);
+      this.state = 'configured';
+    }
+
+    encode(frame: unknown, encodeOptions?: VideoEncoderEncodeOptions): void {
+      encodedFrames.push({ frame, keyFrame: Boolean(encodeOptions?.keyFrame) });
+      this.outputCb({} as EncodedVideoChunk);
+    }
+
+    async flush(): Promise<void> {
+      // No-op flush in mock
+    }
+
+    close(): void {
+      this.state = 'closed';
+    }
+  }
+
+  class MockAudioEncoder {
+    state: CodecState = 'unconfigured';
+    encodeQueueSize = 0;
+    readonly outputCb: (chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata) => void;
+
+    constructor(init: {
+      output: (chunk: EncodedAudioChunk, meta?: EncodedAudioChunkMetadata) => void;
+      error: (error: DOMException | Error) => void;
+    }) {
+      this.outputCb = init.output;
+    }
+
+    static async isConfigSupported(config: AudioEncoderConfig): Promise<AudioEncoderSupport> {
+      return { supported: audioSupported, config };
+    }
+
+    configure(config: AudioEncoderConfig): void {
+      audioConfigs.push(config);
+      this.state = 'configured';
+    }
+
+    encode(data: { init: AudioDataInitLike }): void {
+      encodedAudio.push(data.init);
+      this.outputCb({} as EncodedAudioChunk);
+    }
+
+    async flush(): Promise<void> {
+      // No-op flush in mock
+    }
+
+    close(): void {
+      this.state = 'closed';
+    }
+  }
+
+  class MockAudioData {
+    readonly init: AudioDataInitLike;
+    constructor(init: AudioDataInitLike) {
+      this.init = init;
+    }
+    close(): void {
+      closedAudioDataCount += 1;
+    }
+  }
+
+  harness.session = new Mp4EncoderSession({
+    postMessage: (msg) => {
+      messages.push(msg);
+    },
+    videoEncoderCtor: MockVideoEncoder as unknown as VideoEncoderConstructorLike,
+    audioEncoderCtor: MockAudioEncoder as unknown as AudioEncoderConstructorLike,
+    audioDataCtor: MockAudioData as unknown as AudioDataConstructorLike,
+    createMuxer: (config): Mp4MuxerHandle => {
+      muxerConfigs.push(config);
+      return {
+        addVideoChunk: vi.fn(),
+        addAudioChunk: vi.fn(),
+        finalize: () => {
+          muxerFinalizeCalls += 1;
+          return new ArrayBuffer(outputBufferSize);
+        },
+      };
+    },
+  });
+
+  return harness;
+}
+
+describe('Mp4EncoderSession and bindMp4EncoderWorker', () => {
+  it('encodes H.264 + AAC frames, applies 2s keyframes, backpressure, monotonic audio timestamps and finalizes MP4', async () => {
+    const harness = createMp4SessionHarness({
+      hwAccelerated: false,
+      throwOnHwProbe: true,
+      outputBufferSize: 128,
+    });
+
+    const staleFrame = { close: vi.fn() };
+    await harness.session.handleMessage({ type: 'video-frame', frame: staleFrame, timestampUs: 0 });
+    expect(staleFrame.close).toHaveBeenCalledTimes(1);
+
+    await harness.session.handleMessage({
+      type: 'init',
+      mode: 'video',
+      width: 1281,
+      height: 721,
+      framerate: 30,
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+    });
+
+    expect(harness.messages[0]).toEqual({
+      type: 'ready',
+      mimeType: 'video/mp4',
+      videoCodec: 'avc1.42001f',
+      audioCodec: 'mp4a.40.2',
+    });
+    expect(harness.videoConfigs[0]?.hardwareAcceleration).toBe('no-preference');
+    expect(harness.muxerConfigs[0]).toEqual({
+      video: { codec: 'avc', width: 1278, height: 720, frameRate: 30 },
+      audio: { codec: 'aac', numberOfChannels: 2, sampleRate: 48_000 },
+    });
+
+    const f1 = { close: vi.fn() };
+    const f2 = { close: vi.fn() };
+    const f3Dropped = { close: vi.fn() };
+    const f4Key = { close: vi.fn() };
+
+    await harness.session.handleMessage({ type: 'video-frame', frame: f1, timestampUs: 0 });
+    await harness.session.handleMessage({ type: 'video-frame', frame: f2, timestampUs: 33_333 });
+
+    harness.videoEncoderQueueSize = DEFAULT_MAX_ENCODE_QUEUE_SIZE;
+    await harness.session.handleMessage({
+      type: 'video-frame',
+      frame: f3Dropped,
+      timestampUs: 66_667,
+    });
+    harness.videoEncoderQueueSize = 0;
+
+    await harness.session.handleMessage({
+      type: 'video-frame',
+      frame: f4Key,
+      timestampUs: 2_000_000,
+    });
+
+    expect(harness.encodedFrames).toHaveLength(3);
+    expect(harness.encodedFrames[0]?.keyFrame).toBe(true);
+    expect(harness.encodedFrames[1]?.keyFrame).toBe(false);
+    expect(harness.encodedFrames[2]?.keyFrame).toBe(true);
+    expect(f1.close).toHaveBeenCalledTimes(1);
+    expect(f2.close).toHaveBeenCalledTimes(1);
+    expect(f3Dropped.close).toHaveBeenCalledTimes(1);
+    expect(f4Key.close).toHaveBeenCalledTimes(1);
+
+    await harness.session.handleMessage({
+      type: 'audio-pcm',
+      planar: new Float32Array(4096),
+      numberOfFrames: 2048,
+      sampleRate: 48_000,
+    });
+    await harness.session.handleMessage({
+      type: 'audio-pcm',
+      planar: new Float32Array(4096),
+      numberOfFrames: 2048,
+      sampleRate: 48_000,
+    });
+
+    expect(harness.encodedAudio).toHaveLength(2);
+    expect(harness.encodedAudio[0]?.timestamp).toBe(0);
+    expect(harness.encodedAudio[1]?.timestamp).toBe(Math.round((2048 / 48_000) * 1_000_000));
+    expect(harness.closedAudioDataCount).toBe(2);
+
+    await harness.session.handleMessage({ type: 'finalize' });
+
+    expect(harness.muxerFinalizeCalls).toBe(1);
+    const finalized = harness.messages.at(-1);
+    expect(finalized?.type).toBe('finalized');
+    if (finalized?.type === 'finalized') {
+      expect(finalized.mimeType).toBe('video/mp4');
+      expect(finalized.buffer.byteLength).toBe(128);
+    }
+  });
+
+  it('supports audio-only MP4 sessions, abort cleanup and codec error reporting', async () => {
+    const audioHarness = createMp4SessionHarness({ outputBufferSize: 32 });
+    await audioHarness.session.handleMessage({
+      type: 'init',
+      mode: 'audio',
+      sampleRate: 44_100,
+      numberOfChannels: 2,
+    });
+
+    expect(audioHarness.messages[0]).toEqual({
+      type: 'ready',
+      mimeType: 'audio/mp4',
+      videoCodec: null,
+      audioCodec: 'mp4a.40.2',
+    });
+    expect(audioHarness.muxerConfigs[0]?.video).toBeUndefined();
+
+    await audioHarness.session.handleMessage({ type: 'finalize' });
+    const audioFinal = audioHarness.messages.at(-1);
+    expect(audioFinal?.type).toBe('finalized');
+    if (audioFinal?.type === 'finalized') {
+      expect(audioFinal.mimeType).toBe('audio/mp4');
+      expect(audioFinal.buffer.byteLength).toBe(32);
+    }
+
+    const unsupportedAudio = createMp4SessionHarness({ audioSupported: false });
+    await unsupportedAudio.session.handleMessage({
+      type: 'init',
+      mode: 'video',
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+    });
+    expect(unsupportedAudio.messages[0]?.type).toBe('error');
+
+    const errorAfterInit = createMp4SessionHarness();
+    await errorAfterInit.session.handleMessage({
+      type: 'init',
+      mode: 'video',
+      width: 640,
+      height: 360,
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+    });
+    errorAfterInit.triggerEncoderError(new Error('encoder crashed'));
+    await errorAfterInit.session.handleMessage({ type: 'finalize' });
+    expect(errorAfterInit.messages.at(-1)).toEqual({
+      type: 'error',
+      message: 'encoder crashed',
+    });
+
+    const aborted = createMp4SessionHarness();
+    await aborted.session.handleMessage({
+      type: 'init',
+      mode: 'audio',
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+    });
+    await aborted.session.handleMessage({ type: 'abort' });
+    await aborted.session.handleMessage({ type: 'finalize' });
+    expect(aborted.messages.at(-1)?.type).toBe('error');
+
+    const postedToScope: Mp4WorkerResponse[] = [];
+    const scope: Mp4WorkerScopeLike = {
+      onmessage: null,
+      postMessage: (message) => {
+        postedToScope.push(message);
+      },
+    };
+    bindMp4EncoderWorker(scope);
+    expect(scope.onmessage).not.toBeNull();
+    scope.onmessage?.({
+      data: { type: 'finalize' },
+    });
+    await Promise.resolve();
+    expect(postedToScope[0]?.type).toBe('error');
+  });
+});
+
+function createWebCodecsEnvHarness() {
+  const postedToWorker: Mp4WorkerRequest[] = [];
+  let terminated = false;
+  let disconnectTap = vi.fn();
+  let emitAudioChunk: ((chunk: PcmChunkPayload) => void) | null = null;
+  let createdCanvas: OffscreenCaptureCanvas | null = null;
+  const drawCalls: Array<{ w: number; h: number }> = [];
+  const createdFrames: Array<{ timestamp: number; close: ReturnType<typeof vi.fn<() => void>> }> =
+    [];
+
+  class MockVideoFrame implements CreatedVideoFrameLike {
+    readonly close = vi.fn<() => void>();
+    constructor(
+      _source: unknown,
+      public readonly init: { timestamp: number; duration?: number },
+    ) {
+      createdFrames.push({ timestamp: init.timestamp, close: this.close });
+    }
+  }
+
+  const worker: RecorderWorkerLike = {
+    onmessage: null,
+    onerror: null,
+    postMessage: (message) => {
+      postedToWorker.push(message);
+      if (message.type === 'init') {
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: {
+              type: 'ready',
+              mimeType: message.mode === 'audio' ? 'audio/mp4' : 'video/mp4',
+              videoCodec: message.mode === 'audio' ? null : 'avc1.4d001f',
+              audioCodec: 'mp4a.40.2',
+            },
+          });
+        });
+      } else if (message.type === 'finalize') {
+        queueMicrotask(() => {
+          worker.onmessage?.({
+            data: {
+              type: 'finalized',
+              buffer: new Uint8Array([1, 2, 3, 4]).buffer,
+              mimeType: 'video/mp4',
+            },
+          });
+        });
+      }
+    },
+    terminate: () => {
+      terminated = true;
+    },
+  };
+
+  let fakeNow = 1000;
+  const recorder = new WebCodecsMp4Recorder({
+    createWorker: () => worker,
+    videoFrameCtor: MockVideoFrame as unknown as VideoFrameConstructorLike,
+    now: () => fakeNow,
+    createDate: () => new Date(2026, 6, 4, 15, 0, 0),
+    createCaptureCanvas: (width, height): OffscreenCaptureCanvas => {
+      const release = vi.fn();
+      const canvasObj: OffscreenCaptureCanvas = {
+        width,
+        height,
+        getContext2d: () => ({
+          drawImage: (_img, _dx, _dy, dw, dh) => {
+            drawCalls.push({ w: dw, h: dh });
+          },
+        }),
+        asFrameSource: () => ({ width, height }),
+        release,
+      };
+      createdCanvas = canvasObj;
+      return canvasObj;
+    },
+  });
+
+  const connectAudioTap = async (onChunk: (chunk: PcmChunkPayload) => void) => {
+    emitAudioChunk = onChunk;
+    disconnectTap = vi.fn();
+    return {
+      sampleRate: 48_000,
+      numberOfChannels: 2,
+      disconnect: disconnectTap,
+    };
+  };
+
+  return {
+    recorder,
+    worker,
+    postedToWorker,
+    drawCalls,
+    createdFrames,
+    connectAudioTap,
+    emitPcm: (chunk: PcmChunkPayload) => emitAudioChunk?.(chunk),
+    getDisconnectTap: () => disconnectTap,
+    getCreatedCanvas: () => createdCanvas,
+    isTerminated: () => terminated,
+    setNow: (ms: number) => {
+      fakeNow = ms;
+    },
+  };
+}
+
+describe('WebCodecsMp4Recorder and RecordingController', () => {
+  it('completes full start -> captureVideoFrame -> audio PCM -> stop cycle returning a valid video/mp4 Blob', async () => {
+    const env = createWebCodecsEnvHarness();
+    const sourceCanvas: RecorderVideoCanvasLike = { width: 1920, height: 1080 };
+
+    await env.recorder.start({
+      mode: 'video',
+      canvas: sourceCanvas,
+      connectAudioTap: env.connectAudioTap,
+    });
+
+    expect(env.recorder.isRecording()).toBe(true);
+    expect(env.getCreatedCanvas()?.width).toBe(1280);
+    expect(env.getCreatedCanvas()?.height).toBe(720);
+
+    // Captures initial frame at elapsed 0, throttles within <33ms, captures next frame at +40ms
+    env.recorder.captureVideoFrame(2000);
+    env.recorder.captureVideoFrame(2016);
+    env.recorder.captureVideoFrame(2040);
+
+    env.emitPcm({
+      planar: new Float32Array(4096),
+      numberOfFrames: 2048,
+      numberOfChannels: 2,
+      sampleRate: 48_000,
+    });
+
+    env.setNow(2250);
+    const result = await env.recorder.stop();
+
+    expect(result.mimeType).toBe('video/mp4');
+    expect(result.filename).toBe('air-piano-20260704-150000.mp4');
+    expect(result.durationMs).toBe(1250);
+    expect(result.blob.type).toBe('video/mp4');
+    expect(result.blob.size).toBe(4);
+
+    expect(env.drawCalls).toEqual([
+      { w: 1280, h: 720 },
+      { w: 1280, h: 720 },
+    ]);
+    expect(env.createdFrames.map((f) => f.timestamp)).toEqual([0, 40_000]);
+    expect(env.postedToWorker.some((msg) => msg.type === 'audio-pcm')).toBe(true);
+    expect(env.getDisconnectTap()).toHaveBeenCalledTimes(1);
+    expect(env.getCreatedCanvas()?.release).toHaveBeenCalledTimes(1);
+    expect(env.isTerminated()).toBe(true);
+    expect(env.recorder.isRecording()).toBe(false);
+  });
+
+  it('aborts cleanly and releases resources on dispose()', async () => {
+    const env = createWebCodecsEnvHarness();
+    await env.recorder.start({
+      mode: 'audio',
+      connectAudioTap: env.connectAudioTap,
+    });
+
+    env.recorder.dispose();
+
+    expect(env.postedToWorker.some((msg) => msg.type === 'abort')).toBe(true);
+    expect(env.getDisconnectTap()).toHaveBeenCalledTimes(1);
+    expect(env.isTerminated()).toBe(true);
+    expect(env.recorder.isRecording()).toBe(false);
+  });
+
+  it('selects webcodecs backend when supported and falls back to MediaRecorder with keep-alive when unavailable or failing', async () => {
+    // 1) Primary WebCodecs path
+    const primaryEnv = createWebCodecsEnvHarness();
+    const { MockMediaRecorder: FallbackMR1, MockStreamCtor: FallbackStream1 } =
+      createMockRecorderEnv(['video/mp4']);
+    const fallbackRec1 = new LocalMediaRecorder({
+      mediaRecorderCtor: FallbackMR1,
+      mediaStreamCtor: FallbackStream1,
+    });
+    const controllerPrimary = new RecordingController({
+      webCodecsRecorder: primaryEnv.recorder,
+      mediaRecorder: fallbackRec1,
+    });
+
+    await controllerPrimary.start({
+      mode: 'video',
+      canvas: { width: 1280, height: 720, captureStream: () => new MockMediaStream([]) },
+      connectAudioTap: primaryEnv.connectAudioTap,
+    });
+    expect(controllerPrimary.getActiveBackend()).toBe('webcodecs');
+    controllerPrimary.captureVideoFrame(100);
+    const primaryResult = await controllerPrimary.stop();
+    expect(primaryResult.mimeType).toBe('video/mp4');
+    expect(controllerPrimary.getActiveBackend()).toBeNull();
+
+    // 2) Fallback when WebCodecs is unsupported
+    const unsupportedWebCodecs = new WebCodecsMp4Recorder({
+      videoFrameCtor: null,
+    });
+    const { MockMediaRecorder, MockStreamCtor, createdRecorders } = createMockRecorderEnv([
+      'video/webm;codecs=vp8,opus',
+    ]);
+    const stopKeepAlive = vi.fn();
+    const fallbackCanvasRelease = vi.fn();
+    const fallbackDrawFrom = vi.fn();
+    const videoTrack = createMockTrack('video');
+
+    const controllerUnsupported = new RecordingController({
+      webCodecsRecorder: unsupportedWebCodecs,
+      mediaRecorder: new LocalMediaRecorder({
+        mediaRecorderCtor: MockMediaRecorder,
+        mediaStreamCtor: MockStreamCtor,
+        now: () => 5000,
+      }),
+      createFallbackCanvas: (width, height): OffscreenFallbackCanvas => ({
+        width,
+        height,
+        captureStream: () => new MockMediaStream([videoTrack]),
+        drawFrom: fallbackDrawFrom,
+        release: fallbackCanvasRelease,
+      }),
+    });
+
+    await controllerUnsupported.start({
+      mode: 'video',
+      canvas: { width: 1920, height: 1080, captureStream: () => new MockMediaStream([]) },
+      audioStream: new MockMediaStream([createMockTrack('audio')]),
+      startStreamKeepAlive: () => stopKeepAlive,
+    });
+
+    expect(controllerUnsupported.getActiveBackend()).toBe('mediarecorder');
+    expect(fallbackDrawFrom).toHaveBeenCalledTimes(1);
+    controllerUnsupported.captureVideoFrame(6000);
+    expect(fallbackDrawFrom).toHaveBeenCalledTimes(2);
+
+    const mockMr = createdRecorders[0];
+    mockMr?.emitChunk('fallback-data');
+    const fallbackResult = await controllerUnsupported.stop();
+
+    expect(fallbackResult.mimeType).toBe('video/webm;codecs=vp8,opus');
+    expect(fallbackResult.filename.endsWith('.webm')).toBe(true);
+    expect(stopKeepAlive).toHaveBeenCalledTimes(1);
+    expect(fallbackCanvasRelease).toHaveBeenCalledTimes(1);
+    expect(controllerUnsupported.getActiveBackend()).toBeNull();
+
+    // 3) Fallback when WebCodecs start() throws (e.g. AudioWorklet unavailable)
+    const failingEnv = createWebCodecsEnvHarness();
+    const stopKeepAliveOnThrow = vi.fn();
+    const {
+      MockMediaRecorder: FallbackMR3,
+      MockStreamCtor: FallbackStream3,
+      createdRecorders: recorders3,
+    } = createMockRecorderEnv(['audio/webm']);
+    const controllerOnThrow = new RecordingController({
+      webCodecsRecorder: failingEnv.recorder,
+      mediaRecorder: new LocalMediaRecorder({
+        mediaRecorderCtor: FallbackMR3,
+        mediaStreamCtor: FallbackStream3,
+      }),
+    });
+
+    await controllerOnThrow.start({
+      mode: 'audio',
+      audioStream: new MockMediaStream([createMockTrack('audio')]),
+      connectAudioTap: async () => null,
+      startStreamKeepAlive: () => stopKeepAliveOnThrow,
+    });
+
+    expect(controllerOnThrow.getActiveBackend()).toBe('mediarecorder');
+    recorders3[0]?.emitChunk('audio');
+    const audioResult = await controllerOnThrow.stop();
+    expect(audioResult.mimeType).toBe('audio/webm');
+    expect(stopKeepAliveOnThrow).toHaveBeenCalledTimes(1);
   });
 });
