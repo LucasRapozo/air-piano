@@ -122,6 +122,7 @@ export function FloatingMenu({
   const reverbWet = usePianoStore((state) => state.reverbWet);
   const invertKeys = usePianoStore((state) => state.invertKeys);
   const mirrorCamera = usePianoStore((state) => state.mirrorCamera);
+  const flipCameraVertical = usePianoStore((state) => state.flipCameraVertical);
   const touchSensitivity = usePianoStore((state) => state.touchSensitivity);
   const theme = usePianoStore((state) => state.theme);
   const samplerStatus = usePianoStore((state) => state.samplerStatus);
@@ -143,6 +144,7 @@ export function FloatingMenu({
   const setReverbWet = usePianoStore((state) => state.setReverbWet);
   const toggleInvertKeys = usePianoStore((state) => state.toggleInvertKeys);
   const toggleMirrorCamera = usePianoStore((state) => state.toggleMirrorCamera);
+  const toggleFlipCameraVertical = usePianoStore((state) => state.toggleFlipCameraVertical);
   const setTouchSensitivity = usePianoStore((state) => state.setTouchSensitivity);
   const setTheme = usePianoStore((state) => state.setTheme);
   const toggleMenuGestureEnabled = usePianoStore((state) => state.toggleMenuGestureEnabled);
@@ -484,7 +486,20 @@ export function FloatingMenu({
                     : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
                 }`}
               >
-                Espelhar Câmera
+                Espelhar Horizontal
+              </button>
+              <button
+                type="button"
+                data-gesture-id="flip-vertical-toggle"
+                aria-pressed={flipCameraVertical}
+                onClick={toggleFlipCameraVertical}
+                className={`min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                  flipCameraVertical
+                    ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Inverter Vertical
               </button>
               <button
                 type="button"
@@ -512,7 +527,7 @@ export function FloatingMenu({
                 data-gesture-id="menu-gesture-toggle"
                 aria-pressed={menuGestureEnabled}
                 onClick={toggleMenuGestureEnabled}
-                className={`min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                className={`col-span-2 min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                   menuGestureEnabled
                     ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
                     : 'border-white/10 bg-white/5 text-slate-400 hover:bg-white/10'
