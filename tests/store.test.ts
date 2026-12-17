@@ -32,6 +32,7 @@ describe('usePianoStore', () => {
     expect(state.reverbWet).toBe(0.35);
     expect(state.invertKeys).toBe(false);
     expect(state.mirrorCamera).toBe(true);
+    expect(state.flipCameraVertical).toBe(false);
     expect(state.touchSensitivity).toBe(0.35);
     expect(state.theme).toBe('ocean');
     expect(state.samplerStatus).toBe('idle');
@@ -108,6 +109,8 @@ describe('usePianoStore', () => {
       toggleInvertKeys,
       setMirrorCamera,
       toggleMirrorCamera,
+      setFlipCameraVertical,
+      toggleFlipCameraVertical,
       setMenuGestureEnabled,
       toggleMenuGestureEnabled,
       setMuteLocalAudio,
@@ -128,6 +131,11 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().mirrorCamera).toBe(false);
     toggleMirrorCamera();
     expect(usePianoStore.getState().mirrorCamera).toBe(true);
+
+    setFlipCameraVertical(true);
+    expect(usePianoStore.getState().flipCameraVertical).toBe(true);
+    toggleFlipCameraVertical();
+    expect(usePianoStore.getState().flipCameraVertical).toBe(false);
 
     setMenuGestureEnabled(false);
     expect(usePianoStore.getState().menuGestureEnabled).toBe(false);
@@ -301,6 +309,7 @@ describe('usePianoStore', () => {
     store.setReverbWet(0.9);
     store.setInvertKeys(true);
     store.setMirrorCamera(false);
+    store.setFlipCameraVertical(true);
     store.setTouchSensitivity(0.8);
     store.setTheme('emerald');
     store.setSamplerStatus('fallback');
@@ -328,6 +337,7 @@ describe('usePianoStore', () => {
       reverbWet: resetState.reverbWet,
       invertKeys: resetState.invertKeys,
       mirrorCamera: resetState.mirrorCamera,
+      flipCameraVertical: resetState.flipCameraVertical,
       touchSensitivity: resetState.touchSensitivity,
       theme: resetState.theme,
       samplerStatus: resetState.samplerStatus,

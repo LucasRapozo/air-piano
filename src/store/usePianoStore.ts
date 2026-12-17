@@ -20,6 +20,7 @@ export interface PianoConfig {
   reverbWet: number;
   invertKeys: boolean;
   mirrorCamera: boolean;
+  flipCameraVertical: boolean;
   touchSensitivity: number;
   theme: PianoThemeId;
   samplerStatus: SamplerStatus;
@@ -50,6 +51,8 @@ export interface PianoActions {
   toggleInvertKeys: () => void;
   setMirrorCamera: (mirrorCamera: boolean) => void;
   toggleMirrorCamera: () => void;
+  setFlipCameraVertical: (flipCameraVertical: boolean) => void;
+  toggleFlipCameraVertical: () => void;
   setTouchSensitivity: (sensitivity: number) => void;
   setTheme: (theme: PianoThemeId) => void;
   setSamplerStatus: (status: SamplerStatus) => void;
@@ -88,6 +91,7 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   reverbWet: 0.35,
   invertKeys: false,
   mirrorCamera: true,
+  flipCameraVertical: false,
   touchSensitivity: 0.35,
   theme: 'ocean',
   samplerStatus: 'idle',
@@ -150,6 +154,9 @@ export const usePianoStore = create<PianoStore>((set) => ({
   toggleInvertKeys: () => set((state) => ({ invertKeys: !state.invertKeys })),
   setMirrorCamera: (mirrorCamera) => set({ mirrorCamera }),
   toggleMirrorCamera: () => set((state) => ({ mirrorCamera: !state.mirrorCamera })),
+  setFlipCameraVertical: (flipCameraVertical) => set({ flipCameraVertical }),
+  toggleFlipCameraVertical: () =>
+    set((state) => ({ flipCameraVertical: !state.flipCameraVertical })),
   setTouchSensitivity: (sensitivity) =>
     set((state) => ({
       touchSensitivity: clampTouchSensitivity(sensitivity, state.touchSensitivity),
