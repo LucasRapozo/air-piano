@@ -8,6 +8,7 @@ import {
   type MenuBoundsRect,
   type MenuTargetRect,
 } from '@/core/gestures';
+import { MidiController, type MidiOutputInfo } from '@/core/midi';
 import {
   ChordDetector,
   getScaleChromaSet,
@@ -17,6 +18,7 @@ import {
   type ScaleType,
 } from '@/core/music';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout, type PianoBox, type PianoKey } from '@/core/piano';
+import { LocalMediaRecorder, type RecordingMode, type RecordingResult } from '@/core/recorder';
 import { HandTracker } from '@/core/vision';
 import { usePianoStore, type NumOctaves, type PianoConfig } from '@/store/usePianoStore';
 import {
@@ -43,6 +45,8 @@ export interface AirPianoLoopDeps {
   menuGestureController?: MenuGestureController;
   chordDetector?: ChordDetector;
   audioEngine?: AudioEngine;
+  midiController?: MidiController;
+  mediaRecorder?: LocalMediaRecorder;
 }
 
 interface MenuDomGeometry {
@@ -158,6 +162,8 @@ export class AirPianoLoop {
   private readonly menuGestureController: MenuGestureController;
   private readonly chordDetector: ChordDetector;
   private readonly audioEngine: AudioEngine;
+  private readonly midiController: MidiController;
+  private readonly mediaRecorder: LocalMediaRecorder;
 
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
@@ -166,6 +172,8 @@ export class AirPianoLoop {
   private rafId: number | null = null;
   private running = false;
   private lifecycleToken = 0;
+  private unsubscribeMidiOutputs: (() => void) | null = null;
+  private lastSyncedMidiOutputId: string | null = null;
 
   private activePianoBox: PianoBox = { ...DEFAULT_PIANO_BOX };
   private lastStorePianoBox: PianoBox | null = null;
@@ -195,9 +203,13 @@ export class AirPianoLoop {
     this.menuGestureController = deps.menuGestureController ?? new MenuGestureController();
     this.chordDetector = deps.chordDetector ?? new ChordDetector();
     this.audioEngine = deps.audioEngine ?? new AudioEngine();
+    this.midiController = deps.midiController ?? new MidiController();
+    this.mediaRecorder = deps.mediaRecorder ?? new LocalMediaRecorder();
+
     this.audioEngine.setStatusListener((status) => {
       usePianoStore.getState().setSamplerStatus(status);
     });
+    usePianoStore.getState().setMidiSupported(this.midiController.isSupported());
   }
 
   async start(
@@ -231,12 +243,22 @@ export class AirPianoLoop {
       return;
     }
 
-    const initialBox = usePianoStore.getState().pianoBox;
+    const store = usePianoStore.getState();
+    store.setMidiSupported(this.midiController.isSupported());
+    store.setRecordingState(false, null);
+
+    this.unsubscribeMidiOutputs = this.midiController.onOutputsChange((outputs) => {
+      usePianoStore.getState().setMidiOutputs(outputs);
+    });
+    this.midiController.selectOutput(store.selectedMidiOutputId);
+    this.lastSyncedMidiOutputId = store.selectedMidiOutputId;
+
+    const initialBox = store.pianoBox;
     this.activePianoBox = { ...initialBox };
     this.lastStorePianoBox = initialBox;
     this.chordDetector.reset();
     this.lastPublishedChord = { symbol: null, notes: [] };
-    usePianoStore.getState().setDetectedChord(this.lastPublishedChord);
+    store.setDetectedChord(this.lastPublishedChord);
 
     this.canvas = canvas;
     this.ctx = ctx;
@@ -244,6 +266,65 @@ export class AirPianoLoop {
     this.cursorCtx = cursorCanvas ? cursorCanvas.getContext('2d') : null;
     this.running = true;
     this.rafId = window.requestAnimationFrame(this.tick);
+  }
+
+  async connectMidi(): Promise<MidiOutputInfo[]> {
+    const store = usePianoStore.getState();
+    store.setMidiSupported(this.midiController.isSupported());
+    if (!this.midiController.isSupported()) {
+      return [];
+    }
+
+    const outputs = await this.midiController.connect();
+    const connected = this.midiController.isConnected();
+    store.setMidiConnected(connected);
+    store.setMidiOutputs(outputs);
+
+    const currentSelected = usePianoStore.getState().selectedMidiOutputId;
+    if (connected && outputs.length > 0 && currentSelected === null && outputs[0]) {
+      this.midiController.selectOutput(outputs[0].id);
+      usePianoStore.getState().setSelectedMidiOutputId(outputs[0].id);
+      this.lastSyncedMidiOutputId = outputs[0].id;
+    } else {
+      this.midiController.selectOutput(currentSelected);
+      this.lastSyncedMidiOutputId = currentSelected;
+    }
+
+    return outputs;
+  }
+
+  isRecording(): boolean {
+    return this.mediaRecorder.isRecording();
+  }
+
+  startRecording(mode?: RecordingMode): void {
+    if (!this.running || !this.canvas) {
+      throw new Error('Inicie a câmera e o áudio antes de gravar.');
+    }
+
+    const store = usePianoStore.getState();
+    const targetMode = mode ?? store.recordingMode;
+    const audioStream = this.audioEngine.getAudioStream();
+
+    this.mediaRecorder.start({
+      mode: targetMode,
+      canvas: targetMode === 'video' ? this.canvas : null,
+      audioStream,
+    });
+    store.setRecordingState(true, Date.now());
+  }
+
+  async stopRecording(): Promise<RecordingResult | null> {
+    if (!this.mediaRecorder.isRecording()) {
+      usePianoStore.getState().setRecordingState(false, null);
+      return null;
+    }
+
+    try {
+      return await this.mediaRecorder.stop();
+    } finally {
+      usePianoStore.getState().setRecordingState(false, null);
+    }
   }
 
   stop(): void {
@@ -254,6 +335,17 @@ export class AirPianoLoop {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+
+    this.mediaRecorder.dispose();
+    this.unsubscribeMidiOutputs?.();
+    this.unsubscribeMidiOutputs = null;
+    this.midiController.dispose();
+    this.lastSyncedMidiOutputId = null;
+
+    const store = usePianoStore.getState();
+    store.setRecordingState(false, null);
+    store.setMidiConnected(false);
+    store.setMidiOutputs([]);
 
     this.handTracker.dispose();
     this.audioEngine.dispose();
@@ -350,10 +442,16 @@ export class AirPianoLoop {
       this.lastSpatialGesture = null;
     }
 
+    if (config.selectedMidiOutputId !== this.lastSyncedMidiOutputId) {
+      this.midiController.selectOutput(config.selectedMidiOutputId);
+      this.lastSyncedMidiOutputId = config.selectedMidiOutputId;
+    }
+
     this.audioEngine.syncConfig({
       preset: config.preset,
       reverbOn: config.reverbOn,
       reverbWet: config.reverbWet,
+      muteLocalAudio: config.muteLocalAudio,
     });
 
     this.ensureLayoutUpToDate(config);
@@ -489,6 +587,9 @@ export class AirPianoLoop {
 
         for (const event of touchResult.events) {
           this.audioEngine.triggerNote(event.note);
+          if (config.selectedMidiOutputId !== null) {
+            this.midiController.sendNote(event.note);
+          }
           this.chordDetector.recordNote(event.note, nowMs);
           this.activeKeyUntil.set(event.note, nowMs + KEY_HIGHLIGHT_DURATION_MS);
           this.fingerPulseUntil.set(event.fingerId, nowMs + FINGER_PULSE_DURATION_MS);

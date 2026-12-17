@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import type { RecordingResult } from '@/core/recorder';
 import { AirPianoLoop } from '@/renderer';
 import { ChordBadge } from '@/ui/ChordBadge';
 import { FloatingMenu } from '@/ui/FloatingMenu';
+import { RecordingBadge } from '@/ui/RecordingBadge';
 
 type AppStatus = 'idle' | 'loading' | 'running' | 'error';
 
@@ -25,22 +27,70 @@ function formatStartError(error: unknown): string {
   return 'Não foi possível iniciar a câmera, o modelo de visão ou o áudio.';
 }
 
+function downloadRecording(result: RecordingResult): void {
+  const url = URL.createObjectURL(result.blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = result.filename;
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cursorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const loopRef = useRef<AirPianoLoop | null>(null);
   const startRequestRef = useRef(0);
+  const recordingNoticeTimerRef = useRef<number | null>(null);
+  const midiNoticeTimerRef = useRef<number | null>(null);
 
   const [status, setStatus] = useState<AppStatus>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
+  const [midiNotice, setMidiNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const startRef = startRequestRef;
+    const recTimerRef = recordingNoticeTimerRef;
+    const midiTimerRef = midiNoticeTimerRef;
     return () => {
       startRef.current += 1;
+      if (recTimerRef.current !== null) {
+        window.clearTimeout(recTimerRef.current);
+      }
+      if (midiTimerRef.current !== null) {
+        window.clearTimeout(midiTimerRef.current);
+      }
       loopRef.current?.stop();
     };
   }, []);
+
+  const showRecordingNotice = (message: string) => {
+    if (recordingNoticeTimerRef.current !== null) {
+      window.clearTimeout(recordingNoticeTimerRef.current);
+    }
+    setRecordingNotice(message);
+    recordingNoticeTimerRef.current = window.setTimeout(() => {
+      recordingNoticeTimerRef.current = null;
+      setRecordingNotice(null);
+    }, 4000);
+  };
+
+  const showMidiNotice = (message: string) => {
+    if (midiNoticeTimerRef.current !== null) {
+      window.clearTimeout(midiNoticeTimerRef.current);
+    }
+    setMidiNotice(message);
+    midiNoticeTimerRef.current = window.setTimeout(() => {
+      midiNoticeTimerRef.current = null;
+      setMidiNotice(null);
+    }, 4000);
+  };
 
   const handleStart = async () => {
     const canvas = canvasRef.current;
@@ -51,6 +101,8 @@ export function App() {
     const requestId = ++startRequestRef.current;
     setStatus('loading');
     setErrorMessage(null);
+    setRecordingNotice(null);
+    setMidiNotice(null);
 
     if (!loopRef.current) {
       loopRef.current = new AirPianoLoop();
@@ -73,10 +125,69 @@ export function App() {
     }
   };
 
-  const handleStop = () => {
+  const handleStartRecording = () => {
+    if (!loopRef.current) {
+      return;
+    }
+
+    try {
+      loopRef.current.startRecording();
+      setRecordingNotice(null);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Não foi possível iniciar a gravação local.';
+      showRecordingNotice(message);
+    }
+  };
+
+  const handleStopRecording = async () => {
+    if (!loopRef.current) {
+      return;
+    }
+
+    try {
+      const result = await loopRef.current.stopRecording();
+      if (result && result.blob.size > 0) {
+        downloadRecording(result);
+        showRecordingNotice(`Salvo: ${result.filename}`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Falha ao salvar o arquivo gravado.';
+      showRecordingNotice(message);
+    }
+  };
+
+  const handleConnectMidi = async () => {
+    if (!loopRef.current) {
+      return;
+    }
+
+    const outputs = await loopRef.current.connectMidi();
+    if (outputs.length === 0) {
+      showMidiNotice('Nenhuma porta MIDI encontrada ou acesso negado.');
+    } else {
+      setMidiNotice(null);
+    }
+  };
+
+  const handleStop = async () => {
     startRequestRef.current += 1;
+
+    if (loopRef.current?.isRecording()) {
+      try {
+        const result = await loopRef.current.stopRecording();
+        if (result && result.blob.size > 0) {
+          downloadRecording(result);
+        }
+      } catch {
+        // Proceed with full teardown even if finalizing active recording fails
+      }
+    }
+
     loopRef.current?.stop();
     setErrorMessage(null);
+    setRecordingNotice(null);
+    setMidiNotice(null);
     setStatus('idle');
   };
 
@@ -90,7 +201,25 @@ export function App() {
 
       {status === 'running' ? (
         <>
-          <FloatingMenu onStop={handleStop} />
+          <FloatingMenu
+            onStop={() => {
+              void handleStop();
+            }}
+            onStartRecording={handleStartRecording}
+            onStopRecording={() => {
+              void handleStopRecording();
+            }}
+            onConnectMidi={() => {
+              void handleConnectMidi();
+            }}
+            recordingNotice={recordingNotice}
+            midiNotice={midiNotice}
+          />
+          <RecordingBadge
+            onStopRecording={() => {
+              void handleStopRecording();
+            }}
+          />
           <ChordBadge />
 
           <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">

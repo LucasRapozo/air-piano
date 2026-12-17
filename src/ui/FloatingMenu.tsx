@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import type { MidiOutputInfo } from '@/core/midi';
 import { SCALE_ROOTS, type ScaleRoot, type ScaleType } from '@/core/music';
+import type { RecordingMode } from '@/core/recorder';
 import { PIANO_THEME_LIST } from '@/renderer';
 import {
   MAX_BASE_OCTAVE,
@@ -16,6 +18,11 @@ import {
 
 interface FloatingMenuProps {
   onStop: () => void;
+  onStartRecording: () => void;
+  onStopRecording: () => void;
+  onConnectMidi: () => void;
+  recordingNotice: string | null;
+  midiNotice: string | null;
 }
 
 const PRESET_OPTIONS: ReadonlyArray<{ id: PianoPreset; label: string }> = [
@@ -38,6 +45,11 @@ const SCALE_TYPE_OPTIONS: ReadonlyArray<{ id: ScaleType; label: string; slug: st
   { id: 'blues', label: 'Blues', slug: 'blues' },
 ];
 
+const RECORDING_MODE_OPTIONS: ReadonlyArray<{ id: RecordingMode; label: string }> = [
+  { id: 'video', label: 'Vídeo + Áudio' },
+  { id: 'audio', label: 'Somente Áudio' },
+];
+
 const REVERB_GESTURE_STEP = 0.15;
 const SENSITIVITY_STEP = 0.05;
 
@@ -50,6 +62,23 @@ function cycleScaleRoot(current: ScaleRoot, delta: -1 | 1): ScaleRoot {
   const currentIndex = index >= 0 ? index : 0;
   const nextIndex = (currentIndex + delta + SCALE_ROOTS.length) % SCALE_ROOTS.length;
   return SCALE_ROOTS[nextIndex] ?? 'C';
+}
+
+function getNextMidiOutputId(
+  outputs: readonly MidiOutputInfo[],
+  selectedId: string | null,
+): string | null {
+  if (outputs.length === 0) {
+    return null;
+  }
+  if (selectedId === null) {
+    return outputs[0]?.id ?? null;
+  }
+  const index = outputs.findIndex((output) => output.id === selectedId);
+  if (index < 0 || index >= outputs.length - 1) {
+    return null;
+  }
+  return outputs[index + 1]?.id ?? null;
 }
 
 function getSamplerBadge(status: SamplerStatus): { label: string; className: string } | null {
@@ -74,7 +103,14 @@ function getSamplerBadge(status: SamplerStatus): { label: string; className: str
   }
 }
 
-export function FloatingMenu({ onStop }: FloatingMenuProps) {
+export function FloatingMenu({
+  onStop,
+  onStartRecording,
+  onStopRecording,
+  onConnectMidi,
+  recordingNotice,
+  midiNotice,
+}: FloatingMenuProps) {
   const [expanded, setExpanded] = useState(true);
 
   const baseOctave = usePianoStore((state) => state.baseOctave);
@@ -90,6 +126,13 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
   const menuGestureEnabled = usePianoStore((state) => state.menuGestureEnabled);
   const scaleRoot = usePianoStore((state) => state.scaleRoot);
   const scaleType = usePianoStore((state) => state.scaleType);
+  const recordingMode = usePianoStore((state) => state.recordingMode);
+  const isRecording = usePianoStore((state) => state.isRecording);
+  const midiSupported = usePianoStore((state) => state.midiSupported);
+  const midiConnected = usePianoStore((state) => state.midiConnected);
+  const midiOutputs = usePianoStore((state) => state.midiOutputs);
+  const selectedMidiOutputId = usePianoStore((state) => state.selectedMidiOutputId);
+  const muteLocalAudio = usePianoStore((state) => state.muteLocalAudio);
 
   const shiftOctave = usePianoStore((state) => state.shiftOctave);
   const setNumOctaves = usePianoStore((state) => state.setNumOctaves);
@@ -104,6 +147,9 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
   const setScaleRoot = usePianoStore((state) => state.setScaleRoot);
   const setScaleType = usePianoStore((state) => state.setScaleType);
   const resetPianoBox = usePianoStore((state) => state.resetPianoBox);
+  const setRecordingMode = usePianoStore((state) => state.setRecordingMode);
+  const setSelectedMidiOutputId = usePianoStore((state) => state.setSelectedMidiOutputId);
+  const toggleMuteLocalAudio = usePianoStore((state) => state.toggleMuteLocalAudio);
 
   const samplerBadge = getSamplerBadge(samplerStatus);
   const totalKeys = numOctaves * 12 + 1;
@@ -111,6 +157,7 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
   const activeScaleOption = SCALE_TYPE_OPTIONS.find((option) => option.id === scaleType);
   const activeScaleLabel =
     scaleType !== 'off' && activeScaleOption ? `${scaleRoot} ${activeScaleOption.label}` : null;
+  const activeMidiOutput = midiOutputs.find((output) => output.id === selectedMidiOutputId) ?? null;
 
   if (!expanded) {
     return (
@@ -120,6 +167,12 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
           className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-white/15 bg-slate-900/75 px-3 py-2 shadow-xl backdrop-blur-md"
         >
           <span className="px-1.5 text-xs font-semibold text-white">Air Piano</span>
+          {isRecording && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 text-[11px] font-semibold text-rose-200">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" aria-hidden="true" />
+              REC
+            </span>
+          )}
           <button
             type="button"
             data-gesture-id="menu-toggle"
@@ -515,6 +568,135 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
                 })}
               </div>
             </div>
+          </section>
+
+          {/* Gravação Local */}
+          <section className="rounded-xl border border-white/10 bg-slate-950/45 p-2.5 lg:col-span-1">
+            <p className="mb-1.5 text-[11px] font-medium tracking-wider text-slate-400 uppercase">
+              Gravação Local
+            </p>
+            <div className="flex items-center gap-1.5">
+              {RECORDING_MODE_OPTIONS.map((option) => {
+                const isSelected = recordingMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    data-gesture-id={`recording-mode-${option.id}`}
+                    aria-pressed={isSelected}
+                    disabled={isRecording}
+                    onClick={() => setRecordingMode(option.id)}
+                    className={`min-h-9 flex-1 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isSelected
+                        ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                data-gesture-id="recording-toggle"
+                onClick={isRecording ? onStopRecording : onStartRecording}
+                className={`min-h-9 cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                  isRecording
+                    ? 'border-rose-400/50 bg-rose-500/25 text-rose-100 hover:bg-rose-500/35'
+                    : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                }`}
+              >
+                {isRecording ? 'Parar' : 'Gravar'}
+              </button>
+            </div>
+            {recordingNotice && (
+              <p className="mt-1.5 truncate text-[11px] text-emerald-300">{recordingNotice}</p>
+            )}
+          </section>
+
+          {/* Saída Web MIDI */}
+          <section className="rounded-xl border border-white/10 bg-slate-950/45 p-2.5 md:col-span-2 lg:col-span-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium tracking-wider text-slate-400 uppercase">
+                Saída Web MIDI
+              </p>
+              {activeMidiOutput && (
+                <span className="truncate font-mono text-[11px] text-sky-300">
+                  {activeMidiOutput.name}
+                </span>
+              )}
+            </div>
+
+            {!midiSupported ? (
+              <p className="py-1.5 text-[11px] text-slate-400">
+                Web MIDI indisponível neste navegador.
+              </p>
+            ) : !midiConnected ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-gesture-id="midi-connect"
+                  onClick={onConnectMidi}
+                  className="min-h-9 cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 transition hover:bg-sky-500/25"
+                >
+                  Conectar MIDI
+                </button>
+                {midiNotice && <span className="text-[11px] text-amber-200">{midiNotice}</span>}
+              </div>
+            ) : midiOutputs.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">Nenhuma porta MIDI encontrada.</span>
+                <button
+                  type="button"
+                  data-gesture-id="midi-connect"
+                  onClick={onConnectMidi}
+                  className="min-h-9 cursor-pointer rounded-lg border border-white/15 bg-white/5 px-3 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/15"
+                >
+                  Atualizar
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Porta de saída MIDI"
+                  value={selectedMidiOutputId ?? ''}
+                  onChange={(event) => setSelectedMidiOutputId(event.target.value || null)}
+                  className="min-h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                >
+                  <option value="">Desativada</option>
+                  {midiOutputs.map((output) => (
+                    <option key={output.id} value={output.id}>
+                      {output.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  data-gesture-id="midi-output-cycle"
+                  onClick={() =>
+                    setSelectedMidiOutputId(getNextMidiOutputId(midiOutputs, selectedMidiOutputId))
+                  }
+                  className="min-h-9 cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:bg-white/15"
+                >
+                  Trocar Porta
+                </button>
+                {selectedMidiOutputId !== null && (
+                  <button
+                    type="button"
+                    data-gesture-id="midi-mute-toggle"
+                    aria-pressed={muteLocalAudio}
+                    onClick={toggleMuteLocalAudio}
+                    className={`min-h-9 cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      muteLocalAudio
+                        ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                        : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    Mutar Áudio Local
+                  </button>
+                )}
+              </div>
+            )}
           </section>
         </div>
       </div>
