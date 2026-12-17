@@ -19,15 +19,7 @@ import {
   type ScaleType,
 } from '@/core/music';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout, type PianoBox, type PianoKey } from '@/core/piano';
-import {
-  DEFAULT_MAX_RECORDING_HEIGHT,
-  DEFAULT_MAX_RECORDING_WIDTH,
-  DEFAULT_VIDEO_CAPTURE_FPS,
-  LocalMediaRecorder,
-  computeRecordingDimensions,
-  type RecordingMode,
-  type RecordingResult,
-} from '@/core/recorder';
+import { RecordingController, type RecordingMode, type RecordingResult } from '@/core/recorder';
 import { HandTracker } from '@/core/vision';
 import { usePianoStore, type NumOctaves, type PianoConfig } from '@/store/usePianoStore';
 import {
@@ -57,7 +49,7 @@ export interface AirPianoLoopDeps {
   chordDetector?: ChordDetector;
   audioEngine?: AudioEngine;
   midiController?: MidiController;
-  mediaRecorder?: LocalMediaRecorder;
+  recordingController?: RecordingController;
   onFpsChange?: (fps: number | null) => void;
 }
 
@@ -175,16 +167,13 @@ export class AirPianoLoop {
   private readonly chordDetector: ChordDetector;
   private readonly audioEngine: AudioEngine;
   private readonly midiController: MidiController;
-  private readonly mediaRecorder: LocalMediaRecorder;
+  private readonly recordingController: RecordingController;
 
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private cursorCanvas: HTMLCanvasElement | null = null;
   private cursorCtx: CanvasRenderingContext2D | null = null;
-  private recordingCanvas: HTMLCanvasElement | null = null;
-  private recordingCtx: CanvasRenderingContext2D | null = null;
-  private isVideoRecording = false;
-  private lastRecordingDrawMs = Number.NEGATIVE_INFINITY;
+  private startingRecording = false;
   private rafId: number | null = null;
   private running = false;
   private lifecycleToken = 0;
@@ -242,7 +231,7 @@ export class AirPianoLoop {
     this.chordDetector = deps.chordDetector ?? new ChordDetector();
     this.audioEngine = deps.audioEngine ?? new AudioEngine();
     this.midiController = deps.midiController ?? new MidiController();
-    this.mediaRecorder = deps.mediaRecorder ?? new LocalMediaRecorder();
+    this.recordingController = deps.recordingController ?? new RecordingController();
     this.fpsListener = deps.onFpsChange ?? null;
 
     this.audioEngine.setStatusListener((status) => {
@@ -338,53 +327,51 @@ export class AirPianoLoop {
   }
 
   isRecording(): boolean {
-    return this.mediaRecorder.isRecording();
+    return this.recordingController.isRecording();
   }
 
-  startRecording(mode?: RecordingMode): void {
+  async startRecording(mode?: RecordingMode): Promise<void> {
     if (!this.running || !this.canvas) {
       throw new Error('Inicie a câmera e o áudio antes de gravar.');
+    }
+    if (this.startingRecording || this.recordingController.isRecording()) {
+      throw new Error('Uma gravação já está em andamento.');
     }
 
     const store = usePianoStore.getState();
     const targetMode = mode ?? store.recordingMode;
-    const audioStream = this.audioEngine.getAudioStream();
-
-    let captureSource: HTMLCanvasElement | null = null;
-    if (targetMode === 'video') {
-      captureSource = this.prepareRecordingCanvas() ?? this.canvas;
-    }
+    const startToken = this.lifecycleToken;
+    this.startingRecording = true;
 
     try {
-      this.mediaRecorder.start({
+      await this.recordingController.start({
         mode: targetMode,
-        canvas: captureSource,
-        audioStream,
-        videoFps: DEFAULT_VIDEO_CAPTURE_FPS,
+        canvas: targetMode === 'video' ? this.canvas : null,
+        audioStream: this.audioEngine.getAudioStream(),
+        connectAudioTap: (onChunk) => this.audioEngine.connectRecordingTap(onChunk),
+        startStreamKeepAlive: () => this.audioEngine.startStreamKeepAlive(),
       });
-    } catch (error) {
-      this.releaseRecordingCanvas();
-      throw error;
-    }
 
-    if (targetMode === 'video') {
-      this.isVideoRecording = this.recordingCanvas !== null && this.recordingCtx !== null;
-      this.lastRecordingDrawMs = typeof performance !== 'undefined' ? performance.now() : 0;
+      if (!this.running || startToken !== this.lifecycleToken) {
+        this.recordingController.dispose();
+        return;
+      }
+
+      usePianoStore.getState().setRecordingState(true, Date.now());
+    } finally {
+      this.startingRecording = false;
     }
-    store.setRecordingState(true, Date.now());
   }
 
   async stopRecording(): Promise<RecordingResult | null> {
-    if (!this.mediaRecorder.isRecording()) {
-      this.releaseRecordingCanvas();
+    if (!this.recordingController.isRecording()) {
       usePianoStore.getState().setRecordingState(false, null);
       return null;
     }
 
     try {
-      return await this.mediaRecorder.stop();
+      return await this.recordingController.stop();
     } finally {
-      this.releaseRecordingCanvas();
       usePianoStore.getState().setRecordingState(false, null);
     }
   }
@@ -413,8 +400,8 @@ export class AirPianoLoop {
       this.fpsListener?.(null);
     }
 
-    this.releaseRecordingCanvas();
-    this.mediaRecorder.dispose();
+    this.startingRecording = false;
+    this.recordingController.dispose();
     this.unsubscribeMidiOutputs?.();
     this.unsubscribeMidiOutputs = null;
     this.midiController.dispose();
@@ -470,52 +457,6 @@ export class AirPianoLoop {
     this.ctx = null;
     this.cursorCanvas = null;
     this.cursorCtx = null;
-  }
-
-  private prepareRecordingCanvas(): HTMLCanvasElement | null {
-    if (!this.canvas || typeof document === 'undefined') {
-      return this.canvas;
-    }
-
-    const sourceWidth = this.canvas.width > 0 ? this.canvas.width : this.canvas.clientWidth;
-    const sourceHeight = this.canvas.height > 0 ? this.canvas.height : this.canvas.clientHeight;
-    const { width, height } = computeRecordingDimensions(
-      sourceWidth,
-      sourceHeight,
-      DEFAULT_MAX_RECORDING_WIDTH,
-      DEFAULT_MAX_RECORDING_HEIGHT,
-    );
-
-    if (width <= 0 || height <= 0) {
-      return this.canvas;
-    }
-
-    const recordingCanvas = document.createElement('canvas');
-    recordingCanvas.width = width;
-    recordingCanvas.height = height;
-    const recordingCtx =
-      recordingCanvas.getContext('2d', { alpha: false }) ?? recordingCanvas.getContext('2d');
-    if (!recordingCtx) {
-      recordingCanvas.width = 0;
-      recordingCanvas.height = 0;
-      return this.canvas;
-    }
-
-    recordingCtx.drawImage(this.canvas, 0, 0, width, height);
-    this.recordingCanvas = recordingCanvas;
-    this.recordingCtx = recordingCtx;
-    return recordingCanvas;
-  }
-
-  private releaseRecordingCanvas(): void {
-    this.isVideoRecording = false;
-    this.lastRecordingDrawMs = Number.NEGATIVE_INFINITY;
-    if (this.recordingCanvas) {
-      this.recordingCanvas.width = 0;
-      this.recordingCanvas.height = 0;
-      this.recordingCanvas = null;
-    }
-    this.recordingCtx = null;
   }
 
   private ensureLayoutUpToDate(config: PianoConfig): void {
@@ -898,19 +839,7 @@ export class AirPianoLoop {
       nowMs,
     });
 
-    if (this.isVideoRecording && this.recordingCanvas && this.recordingCtx && this.canvas) {
-      const minIntervalMs = 1000 / DEFAULT_VIDEO_CAPTURE_FPS - 2;
-      if (nowMs - this.lastRecordingDrawMs >= minIntervalMs) {
-        this.recordingCtx.drawImage(
-          this.canvas,
-          0,
-          0,
-          this.recordingCanvas.width,
-          this.recordingCanvas.height,
-        );
-        this.lastRecordingDrawMs = nowMs;
-      }
-    }
+    this.recordingController.captureVideoFrame(nowMs);
 
     if (this.cursorCtx && cursorSurface) {
       renderMenuCursorOverlay(

@@ -211,13 +211,13 @@ export function App() {
     }
   };
 
-  const handleStartRecording = () => {
+  const handleStartRecording = async () => {
     if (!loopRef.current) {
       return;
     }
 
     try {
-      loopRef.current.startRecording();
+      await loopRef.current.startRecording();
       setRecordingNotice(null);
     } catch (error) {
       const message =
@@ -292,7 +292,9 @@ export function App() {
             onStop={() => {
               void handleStop();
             }}
-            onStartRecording={handleStartRecording}
+            onStartRecording={() => {
+              void handleStartRecording();
+            }}
             onStopRecording={() => {
               void handleStopRecording();
             }}

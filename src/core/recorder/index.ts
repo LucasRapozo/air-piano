@@ -64,3 +64,21 @@ export {
   type VideoFrameLike,
 } from './mp4EncoderSession';
 export { bindMp4EncoderWorker, type Mp4WorkerScopeLike } from './mp4Encoder.worker';
+export {
+  WebCodecsMp4Recorder,
+  type CreatedVideoFrameLike,
+  type OffscreenCaptureCanvas,
+  type RecorderVideoCanvasLike,
+  type RecorderWorkerLike,
+  type VideoFrameConstructorLike,
+  type VideoFrameSourceLike,
+  type WebCodecsRecorderOptions,
+  type WebCodecsStartOptions,
+} from './webCodecsRecorder';
+export {
+  RecordingController,
+  type OffscreenFallbackCanvas,
+  type RecordingBackend,
+  type RecordingControllerOptions,
+  type RecordingControllerStartOptions,
+} from './recordingController';
