@@ -1,9 +1,12 @@
 import { AudioEngine } from '@/core/audio';
 import {
+  MenuGestureController,
   SpatialGestureDetector,
   TouchDetector,
   type FingerSnapshot,
   type HandLandmarksInput,
+  type MenuBoundsRect,
+  type MenuTargetRect,
 } from '@/core/gestures';
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout, type PianoBox, type PianoKey } from '@/core/piano';
 import { HandTracker } from '@/core/vision';
@@ -12,19 +15,31 @@ import {
   computeCoverProjection,
   projectLandmarkToCanvasNormalized,
   renderFrame,
+  renderMenuCursorOverlay,
+  type MenuConfirmPulse,
+  type MenuCursorVisualState,
   type PrayingConfirmPulse,
   type SpatialGestureVisualState,
 } from './canvasRenderer';
+import { getPianoTheme } from './themes';
 
 const KEY_HIGHLIGHT_DURATION_MS = 240;
 const FINGER_PULSE_DURATION_MS = 200;
 const PRAYING_CONFIRM_PULSE_MS = 450;
+const MENU_CONFIRM_PULSE_MS = 350;
 
 export interface AirPianoLoopDeps {
   handTracker?: HandTracker;
   touchDetector?: TouchDetector;
   spatialGestureDetector?: SpatialGestureDetector;
+  menuGestureController?: MenuGestureController;
   audioEngine?: AudioEngine;
+}
+
+interface MenuDomGeometry {
+  targets: MenuTargetRect[];
+  menuBounds: MenuBoundsRect | null;
+  elementsById: Map<string, HTMLElement>;
 }
 
 function pruneExpiredTimestamps(map: Map<string, number>, nowMs: number): void {
@@ -42,14 +57,90 @@ function boxesEqual(a: PianoBox | null, b: PianoBox | null): boolean {
   return a.cx === b.cx && a.cy === b.cy && a.w === b.w && a.h === b.h;
 }
 
+function syncCanvasResolution(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+): { cssWidth: number; cssHeight: number } {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const cssWidth = Math.max(1, canvas.clientWidth);
+  const cssHeight = Math.max(1, canvas.clientHeight);
+  const targetWidth = Math.round(cssWidth * dpr);
+  const targetHeight = Math.round(cssHeight * dpr);
+
+  if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  return { cssWidth, cssHeight };
+}
+
+function collectMenuDomGeometry(): MenuDomGeometry {
+  const targets: MenuTargetRect[] = [];
+  const elementsById = new Map<string, HTMLElement>();
+
+  if (typeof document === 'undefined') {
+    return { targets, menuBounds: null, elementsById };
+  }
+
+  const menuContainer = document.querySelector<HTMLElement>('[data-gesture-menu]');
+  let menuBounds: MenuBoundsRect | null = null;
+  if (menuContainer) {
+    const rect = menuContainer.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      menuBounds = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+  }
+
+  const nodes = document.querySelectorAll<HTMLElement>('[data-gesture-id]');
+  for (const element of nodes) {
+    const id = element.dataset.gestureId;
+    if (!id) {
+      continue;
+    }
+
+    if (element instanceof HTMLButtonElement && element.disabled) {
+      continue;
+    }
+    if (element.getAttribute('aria-disabled') === 'true') {
+      continue;
+    }
+
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      continue;
+    }
+
+    targets.push({
+      id,
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+    elementsById.set(id, element);
+  }
+
+  return { targets, menuBounds, elementsById };
+}
+
 export class AirPianoLoop {
   private readonly handTracker: HandTracker;
   private readonly touchDetector: TouchDetector;
   private readonly spatialGestureDetector: SpatialGestureDetector;
+  private readonly menuGestureController: MenuGestureController;
   private readonly audioEngine: AudioEngine;
 
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
+  private cursorCanvas: HTMLCanvasElement | null = null;
+  private cursorCtx: CanvasRenderingContext2D | null = null;
   private rafId: number | null = null;
   private running = false;
   private lifecycleToken = 0;
@@ -65,6 +156,8 @@ export class AirPianoLoop {
   private lastFingers: FingerSnapshot[] = [];
   private lastSpatialGesture: SpatialGestureVisualState | null = null;
   private prayingConfirmPulse: PrayingConfirmPulse | null = null;
+  private lastMenuCursor: MenuCursorVisualState | null = null;
+  private menuConfirmPulse: MenuConfirmPulse | null = null;
   private readonly activeKeyUntil = new Map<string, number>();
   private readonly fingerPulseUntil = new Map<string, number>();
 
@@ -72,10 +165,17 @@ export class AirPianoLoop {
     this.handTracker = deps.handTracker ?? new HandTracker();
     this.touchDetector = deps.touchDetector ?? new TouchDetector();
     this.spatialGestureDetector = deps.spatialGestureDetector ?? new SpatialGestureDetector();
+    this.menuGestureController = deps.menuGestureController ?? new MenuGestureController();
     this.audioEngine = deps.audioEngine ?? new AudioEngine();
+    this.audioEngine.setStatusListener((status) => {
+      usePianoStore.getState().setSamplerStatus(status);
+    });
   }
 
-  async start(canvas: HTMLCanvasElement): Promise<void> {
+  async start(
+    canvas: HTMLCanvasElement,
+    cursorCanvas: HTMLCanvasElement | null = null,
+  ): Promise<void> {
     this.stop();
 
     const token = ++this.lifecycleToken;
@@ -109,6 +209,8 @@ export class AirPianoLoop {
 
     this.canvas = canvas;
     this.ctx = ctx;
+    this.cursorCanvas = cursorCanvas;
+    this.cursorCtx = cursorCanvas ? cursorCanvas.getContext('2d') : null;
     this.running = true;
     this.rafId = window.requestAnimationFrame(this.tick);
   }
@@ -126,10 +228,13 @@ export class AirPianoLoop {
     this.audioEngine.dispose();
     this.touchDetector.reset();
     this.spatialGestureDetector.reset();
+    this.menuGestureController.reset();
 
     this.lastFingers = [];
     this.lastSpatialGesture = null;
     this.prayingConfirmPulse = null;
+    this.lastMenuCursor = null;
+    this.menuConfirmPulse = null;
     this.activeKeyUntil.clear();
     this.fingerPulseUntil.clear();
     this.activePianoBox = { ...DEFAULT_PIANO_BOX };
@@ -143,9 +248,14 @@ export class AirPianoLoop {
     if (this.ctx && this.canvas) {
       this.ctx.clearRect(0, 0, this.canvas.clientWidth, this.canvas.clientHeight);
     }
+    if (this.cursorCtx && this.cursorCanvas) {
+      this.cursorCtx.clearRect(0, 0, this.cursorCanvas.clientWidth, this.cursorCanvas.clientHeight);
+    }
 
     this.canvas = null;
     this.ctx = null;
+    this.cursorCanvas = null;
+    this.cursorCtx = null;
   }
 
   private ensureLayoutUpToDate(config: PianoConfig): void {
@@ -174,19 +284,14 @@ export class AirPianoLoop {
       return;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssWidth = Math.max(1, this.canvas.clientWidth);
-    const cssHeight = Math.max(1, this.canvas.clientHeight);
-    const targetWidth = Math.round(cssWidth * dpr);
-    const targetHeight = Math.round(cssHeight * dpr);
-
-    if (this.canvas.width !== targetWidth || this.canvas.height !== targetHeight) {
-      this.canvas.width = targetWidth;
-      this.canvas.height = targetHeight;
-    }
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const { cssWidth, cssHeight } = syncCanvasResolution(this.canvas, this.ctx);
+    const cursorSurface =
+      this.cursorCanvas && this.cursorCtx
+        ? syncCanvasResolution(this.cursorCanvas, this.cursorCtx)
+        : null;
 
     const config = usePianoStore.getState();
+    const theme = getPianoTheme(config.theme);
 
     if (config.pianoBox !== this.lastStorePianoBox) {
       this.activePianoBox = { ...config.pianoBox };
@@ -198,6 +303,7 @@ export class AirPianoLoop {
     this.audioEngine.syncConfig({
       preset: config.preset,
       reverbOn: config.reverbOn,
+      reverbWet: config.reverbWet,
     });
 
     this.ensureLayoutUpToDate(config);
@@ -262,7 +368,62 @@ export class AirPianoLoop {
 
       this.ensureLayoutUpToDate(config);
 
-      if (spatialResult.suppressTouch) {
+      const canvasRect = this.canvas.getBoundingClientRect();
+      const overlayRect = this.cursorCanvas
+        ? this.cursorCanvas.getBoundingClientRect()
+        : canvasRect;
+      const menuEnabled = config.menuGestureEnabled && !spatialResult.suppressTouch;
+      const menuDom = menuEnabled
+        ? collectMenuDomGeometry()
+        : { targets: [], menuBounds: null, elementsById: new Map<string, HTMLElement>() };
+
+      const viewportHands: HandLandmarksInput[] = menuEnabled
+        ? projectedHands.map((hand) => ({
+            id: hand.id,
+            landmarks: hand.landmarks.map((point) => ({
+              x: canvasRect.left + point.x * canvasRect.width,
+              y: canvasRect.top + point.y * canvasRect.height,
+              z: point.z,
+            })),
+          }))
+        : [];
+
+      const menuResult = this.menuGestureController.update({
+        hands: viewportHands,
+        targets: menuDom.targets,
+        menuBounds: menuDom.menuBounds,
+        timestampMs: nowMs,
+        enabled: config.menuGestureEnabled,
+        spatialGestureActive: spatialResult.suppressTouch,
+      });
+
+      if (menuResult.isOverMenu && menuResult.cursor) {
+        const localX = menuResult.cursor.x - overlayRect.left;
+        const localY = menuResult.cursor.y - overlayRect.top;
+
+        this.lastMenuCursor = {
+          x: localX,
+          y: localY,
+          progress: menuResult.progress,
+          activeTargetId: menuResult.activeTargetId,
+        };
+
+        if (menuResult.triggeredTargetId) {
+          this.menuConfirmPulse = {
+            x: localX,
+            y: localY,
+            startedAtMs: nowMs,
+            expiresAtMs: nowMs + MENU_CONFIRM_PULSE_MS,
+          };
+          const targetElement = menuDom.elementsById.get(menuResult.triggeredTargetId);
+          targetElement?.click();
+        }
+      } else {
+        this.lastMenuCursor = null;
+      }
+
+      const suppressTouch = spatialResult.suppressTouch || menuResult.suppressTouch;
+      if (suppressTouch) {
         this.touchDetector.reset();
         this.lastFingers = [];
       } else {
@@ -285,6 +446,9 @@ export class AirPianoLoop {
     if (this.prayingConfirmPulse && nowMs >= this.prayingConfirmPulse.expiresAtMs) {
       this.prayingConfirmPulse = null;
     }
+    if (this.menuConfirmPulse && nowMs >= this.menuConfirmPulse.expiresAtMs) {
+      this.menuConfirmPulse = null;
+    }
 
     pruneExpiredTimestamps(this.activeKeyUntil, nowMs);
     pruneExpiredTimestamps(this.fingerPulseUntil, nowMs);
@@ -302,8 +466,23 @@ export class AirPianoLoop {
       fingerPulseUntil: this.fingerPulseUntil,
       spatialGesture: this.lastSpatialGesture,
       prayingConfirmPulse: this.prayingConfirmPulse,
+      menuCursor: this.cursorCtx ? null : this.lastMenuCursor,
+      menuConfirmPulse: this.cursorCtx ? null : this.menuConfirmPulse,
+      theme,
       nowMs,
     });
+
+    if (this.cursorCtx && cursorSurface) {
+      renderMenuCursorOverlay(
+        this.cursorCtx,
+        cursorSurface.cssWidth,
+        cursorSurface.cssHeight,
+        this.lastMenuCursor,
+        this.menuConfirmPulse,
+        theme,
+        nowMs,
+      );
+    }
 
     if (this.running) {
       this.rafId = window.requestAnimationFrame(this.tick);

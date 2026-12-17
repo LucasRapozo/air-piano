@@ -1,5 +1,6 @@
 import type { DoublePinchGestureState, FingerSnapshot, PrayingGestureState } from '@/core/gestures';
 import type { PianoBox, PianoKey } from '@/core/piano';
+import { PIANO_THEMES, type PianoThemePalette } from './themes';
 
 export interface VideoProjection {
   offsetX: number;
@@ -22,6 +23,20 @@ export interface SpatialGestureVisualState {
   doublePinch: DoublePinchGestureState;
 }
 
+export interface MenuCursorVisualState {
+  x: number;
+  y: number;
+  progress: number;
+  activeTargetId: string | null;
+}
+
+export interface MenuConfirmPulse {
+  x: number;
+  y: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+}
+
 export interface RenderFrameOptions {
   width: number;
   height: number;
@@ -35,6 +50,9 @@ export interface RenderFrameOptions {
   fingerPulseUntil: ReadonlyMap<string, number>;
   spatialGesture: SpatialGestureVisualState | null;
   prayingConfirmPulse: PrayingConfirmPulse | null;
+  menuCursor?: MenuCursorVisualState | null;
+  menuConfirmPulse?: MenuConfirmPulse | null;
+  theme?: PianoThemePalette;
   nowMs: number;
 }
 
@@ -111,6 +129,7 @@ function drawKeyboardLayer(
   width: number,
   height: number,
   activeKeyUntil: ReadonlyMap<string, number>,
+  theme: PianoThemePalette,
   nowMs: number,
 ): void {
   for (const key of keys) {
@@ -124,15 +143,15 @@ function drawKeyboardLayer(
     const ph = key.h * height;
     const isActive = (activeKeyUntil.get(key.note) ?? 0) > nowMs;
 
-    ctx.fillStyle = isActive ? 'rgba(56, 189, 248, 0.95)' : 'rgba(248, 250, 252, 0.45)';
+    ctx.fillStyle = isActive ? theme.whiteKeyActive : theme.whiteKeyRest;
     ctx.fillRect(px, py, pw, ph);
 
-    ctx.strokeStyle = isActive ? 'rgba(125, 211, 252, 0.98)' : 'rgba(15, 23, 42, 0.45)';
+    ctx.strokeStyle = isActive ? theme.whiteKeyBorderActive : theme.whiteKeyBorderRest;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(px, py, pw, ph);
 
     const fontSize = Math.max(10, Math.min(14, Math.round(pw * 0.28)));
-    ctx.fillStyle = isActive ? 'rgba(15, 23, 42, 0.98)' : 'rgba(15, 23, 42, 0.85)';
+    ctx.fillStyle = isActive ? theme.whiteKeyLabelActive : theme.whiteKeyLabelRest;
     ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
@@ -150,10 +169,10 @@ function drawKeyboardLayer(
     const ph = key.h * height;
     const isActive = (activeKeyUntil.get(key.note) ?? 0) > nowMs;
 
-    ctx.fillStyle = isActive ? 'rgba(14, 165, 233, 0.95)' : 'rgba(15, 23, 42, 0.78)';
+    ctx.fillStyle = isActive ? theme.blackKeyActive : theme.blackKeyRest;
     ctx.fillRect(px, py, pw, ph);
 
-    ctx.strokeStyle = isActive ? 'rgba(125, 211, 252, 0.98)' : 'rgba(248, 250, 252, 0.3)';
+    ctx.strokeStyle = isActive ? theme.blackKeyBorderActive : theme.blackKeyBorderRest;
     ctx.lineWidth = 1.25;
     ctx.strokeRect(px, py, pw, ph);
   }
@@ -165,6 +184,7 @@ function drawFingerMarkersLayer(
   width: number,
   height: number,
   fingerPulseUntil: ReadonlyMap<string, number>,
+  theme: PianoThemePalette,
   nowMs: number,
 ): void {
   for (const finger of fingers) {
@@ -175,15 +195,15 @@ function drawFingerMarkersLayer(
 
     ctx.beginPath();
     ctx.arc(cx, cy, isPulsing ? 18 : 11, 0, Math.PI * 2);
-    ctx.fillStyle = isPulsing ? 'rgba(56, 189, 248, 0.35)' : 'rgba(248, 250, 252, 0.16)';
+    ctx.fillStyle = isPulsing ? theme.fingerPulseHalo : 'rgba(248, 250, 252, 0.16)';
     ctx.fill();
 
     ctx.beginPath();
     ctx.arc(cx, cy, isPulsing ? 7 : 5, 0, Math.PI * 2);
     if (isPulsing) {
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = theme.fingerPulse;
     } else if (isHoveringKey) {
-      ctx.fillStyle = '#7dd3fc';
+      ctx.fillStyle = theme.fingerHover;
     } else {
       ctx.fillStyle = '#f8fafc';
     }
@@ -200,6 +220,7 @@ function drawPrayingFeedback(
   praying: PrayingGestureState,
   width: number,
   height: number,
+  theme: PianoThemePalette,
 ): void {
   if (!praying.active || !praying.center) {
     return;
@@ -224,7 +245,7 @@ function drawPrayingFeedback(
   if (clampedProgress > 0) {
     ctx.beginPath();
     ctx.arc(cx, cy, 27, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clampedProgress);
-    ctx.strokeStyle = '#38bdf8';
+    ctx.strokeStyle = theme.accentHex;
     ctx.lineWidth = 4.5;
     ctx.lineCap = 'round';
     ctx.stroke();
@@ -236,7 +257,7 @@ function drawPrayingFeedback(
   ctx.textBaseline = 'middle';
   ctx.fillText(`${Math.round(clampedProgress * 100)}%`, cx, cy);
 
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.95)';
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.95)';
   ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
   ctx.textBaseline = 'top';
   ctx.fillText('Centralizando...', cx, cy + 42);
@@ -248,6 +269,7 @@ function drawPrayingConfirmPulse(
   pulse: PrayingConfirmPulse | null,
   width: number,
   height: number,
+  theme: PianoThemePalette,
   nowMs: number,
 ): void {
   if (!pulse || nowMs >= pulse.expiresAtMs) {
@@ -263,11 +285,11 @@ function drawPrayingConfirmPulse(
   ctx.save();
   ctx.beginPath();
   ctx.arc(cx, cy, 28 + progress * 36, 0, Math.PI * 2);
-  ctx.strokeStyle = `rgba(52, 211, 153, ${alpha.toFixed(3)})`;
+  ctx.strokeStyle = theme.confirmRgba(alpha);
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  ctx.fillStyle = `rgba(167, 243, 208, ${alpha.toFixed(3)})`;
+  ctx.fillStyle = theme.confirmTextRgba(alpha);
   ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -275,15 +297,20 @@ function drawPrayingConfirmPulse(
   ctx.restore();
 }
 
-function drawPinchPointMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+function drawPinchPointMarker(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  theme: PianoThemePalette,
+): void {
   ctx.beginPath();
   ctx.arc(x, y, 16, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+  ctx.fillStyle = theme.fingerPulseHalo;
   ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, 7, 0, Math.PI * 2);
-  ctx.fillStyle = '#38bdf8';
+  ctx.fillStyle = theme.accentHex;
   ctx.fill();
   ctx.lineWidth = 2;
   ctx.strokeStyle = '#f8fafc';
@@ -296,6 +323,7 @@ function drawDoublePinchFeedback(
   pianoBox: PianoBox,
   width: number,
   height: number,
+  theme: PianoThemePalette,
 ): void {
   if (!doublePinch.active) {
     return;
@@ -308,7 +336,7 @@ function drawDoublePinchFeedback(
 
   ctx.save();
   ctx.setLineDash([8, 6]);
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+  ctx.strokeStyle = theme.accentRgba;
   ctx.lineWidth = 2.5;
   ctx.strokeRect(left, top, boxW, boxH);
   ctx.setLineDash([]);
@@ -321,7 +349,7 @@ function drawDoublePinchFeedback(
     [left + boxW, top + boxH],
   ];
   for (const [cx, cy] of corners) {
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = theme.accentHex;
     ctx.fillRect(cx - handleSize / 2, cy - handleSize / 2, handleSize, handleSize);
     ctx.strokeStyle = '#020617';
     ctx.lineWidth = 1.5;
@@ -338,13 +366,13 @@ function drawDoublePinchFeedback(
     ctx.setLineDash([6, 4]);
     ctx.moveTo(lx, ly);
     ctx.lineTo(rx, ry);
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    ctx.strokeStyle = theme.accentSoftRgba;
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.setLineDash([]);
 
-    drawPinchPointMarker(ctx, lx, ly);
-    drawPinchPointMarker(ctx, rx, ry);
+    drawPinchPointMarker(ctx, lx, ly, theme);
+    drawPinchPointMarker(ctx, rx, ry, theme);
   }
 
   ctx.restore();
@@ -357,13 +385,82 @@ function drawSpatialFeedbackLayer(
   pianoBox: PianoBox,
   spatialGesture: SpatialGestureVisualState | null,
   prayingConfirmPulse: PrayingConfirmPulse | null,
+  theme: PianoThemePalette,
   nowMs: number,
 ): void {
   if (spatialGesture) {
-    drawDoublePinchFeedback(ctx, spatialGesture.doublePinch, pianoBox, width, height);
-    drawPrayingFeedback(ctx, spatialGesture.praying, width, height);
+    drawDoublePinchFeedback(ctx, spatialGesture.doublePinch, pianoBox, width, height, theme);
+    drawPrayingFeedback(ctx, spatialGesture.praying, width, height, theme);
   }
-  drawPrayingConfirmPulse(ctx, prayingConfirmPulse, width, height, nowMs);
+  drawPrayingConfirmPulse(ctx, prayingConfirmPulse, width, height, theme, nowMs);
+}
+
+function drawMenuCursorLayer(
+  ctx: CanvasRenderingContext2D,
+  menuCursor: MenuCursorVisualState | null | undefined,
+  menuConfirmPulse: MenuConfirmPulse | null | undefined,
+  theme: PianoThemePalette,
+  nowMs: number,
+): void {
+  if (menuConfirmPulse && nowMs < menuConfirmPulse.expiresAtMs) {
+    const duration = Math.max(1, menuConfirmPulse.expiresAtMs - menuConfirmPulse.startedAtMs);
+    const t = Math.min(1, Math.max(0, (nowMs - menuConfirmPulse.startedAtMs) / duration));
+    const alpha = (1 - t) * 0.95;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(menuConfirmPulse.x, menuConfirmPulse.y, 16 + t * 24, 0, Math.PI * 2);
+    ctx.strokeStyle = theme.confirmRgba(alpha);
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (!menuCursor) {
+    return;
+  }
+
+  const progress = Math.min(1, Math.max(0, menuCursor.progress));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(menuCursor.x, menuCursor.y, 18, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(menuCursor.x, menuCursor.y, 14, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  if (progress > 0) {
+    ctx.beginPath();
+    ctx.arc(menuCursor.x, menuCursor.y, 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+    ctx.strokeStyle = theme.accentHex;
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(menuCursor.x, menuCursor.y, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = menuCursor.activeTargetId ? theme.fingerHover : '#f8fafc';
+  ctx.fill();
+  ctx.restore();
+}
+
+export function renderMenuCursorOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  menuCursor: MenuCursorVisualState | null,
+  menuConfirmPulse: MenuConfirmPulse | null,
+  theme: PianoThemePalette,
+  nowMs: number,
+): void {
+  ctx.clearRect(0, 0, width, height);
+  drawMenuCursorLayer(ctx, menuCursor, menuConfirmPulse, theme, nowMs);
 }
 
 export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameOptions): void {
@@ -380,6 +477,9 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     fingerPulseUntil,
     spatialGesture,
     prayingConfirmPulse,
+    menuCursor,
+    menuConfirmPulse,
+    theme = PIANO_THEMES.ocean,
     nowMs,
   } = options;
 
@@ -387,7 +487,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
   ctx.fillRect(0, 0, width, height);
 
   drawWebcamLayer(ctx, video, mirrorCamera, projection);
-  drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, nowMs);
+  drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, nowMs);
   drawSpatialFeedbackLayer(
     ctx,
     width,
@@ -395,7 +495,9 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     pianoBox,
     spatialGesture,
     prayingConfirmPulse,
+    theme,
     nowMs,
   );
-  drawFingerMarkersLayer(ctx, fingers, width, height, fingerPulseUntil, nowMs);
+  drawFingerMarkersLayer(ctx, fingers, width, height, fingerPulseUntil, theme, nowMs);
+  drawMenuCursorLayer(ctx, menuCursor, menuConfirmPulse, theme, nowMs);
 }
