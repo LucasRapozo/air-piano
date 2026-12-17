@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { TouchMode } from '@/core/gestures';
 import type { MidiOutputInfo } from '@/core/midi';
 import { SCALE_ROOTS, type ScaleRoot, type ScaleType } from '@/core/music';
 import type { RecordingMode } from '@/core/recorder';
@@ -35,6 +36,11 @@ const PRESET_OPTIONS: ReadonlyArray<{ id: PianoPreset; label: string }> = [
 const OCTAVE_OPTIONS: ReadonlyArray<{ count: NumOctaves; label: string }> = [
   { count: 1, label: '1 Oitava (13)' },
   { count: 2, label: '2 Oitavas (25)' },
+];
+
+const TOUCH_MODE_OPTIONS: ReadonlyArray<{ id: TouchMode; label: string }> = [
+  { id: 'frontal', label: 'Frontal' },
+  { id: 'overhead', label: 'De Cima (Mesa)' },
 ];
 
 const SCALE_TYPE_OPTIONS: ReadonlyArray<{ id: ScaleType; label: string; slug: string }> = [
@@ -124,6 +130,8 @@ export function FloatingMenu({
   const mirrorCamera = usePianoStore((state) => state.mirrorCamera);
   const flipCameraVertical = usePianoStore((state) => state.flipCameraVertical);
   const touchSensitivity = usePianoStore((state) => state.touchSensitivity);
+  const touchMode = usePianoStore((state) => state.touchMode);
+  const showHandSkeleton = usePianoStore((state) => state.showHandSkeleton);
   const theme = usePianoStore((state) => state.theme);
   const samplerStatus = usePianoStore((state) => state.samplerStatus);
   const menuGestureEnabled = usePianoStore((state) => state.menuGestureEnabled);
@@ -146,6 +154,8 @@ export function FloatingMenu({
   const toggleMirrorCamera = usePianoStore((state) => state.toggleMirrorCamera);
   const toggleFlipCameraVertical = usePianoStore((state) => state.toggleFlipCameraVertical);
   const setTouchSensitivity = usePianoStore((state) => state.setTouchSensitivity);
+  const setTouchMode = usePianoStore((state) => state.setTouchMode);
+  const toggleShowHandSkeleton = usePianoStore((state) => state.toggleShowHandSkeleton);
   const setTheme = usePianoStore((state) => state.setTheme);
   const toggleMenuGestureEnabled = usePianoStore((state) => state.toggleMenuGestureEnabled);
   const setScaleRoot = usePianoStore((state) => state.setScaleRoot);
@@ -467,6 +477,32 @@ export function FloatingMenu({
                 +
               </button>
             </div>
+            <div className="mt-2 border-t border-white/10 pt-2">
+              <p className="mb-1 text-[10px] font-medium tracking-wider text-slate-400 uppercase">
+                Modo de Toque
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {TOUCH_MODE_OPTIONS.map((option) => {
+                  const active = touchMode === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-gesture-id={`touch-mode-${option.id}`}
+                      aria-pressed={active}
+                      onClick={() => setTouchMode(option.id)}
+                      className={`min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                        active
+                          ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           {/* Ajustes Espaciais e Câmera */}
@@ -524,10 +560,23 @@ export function FloatingMenu({
               </button>
               <button
                 type="button"
+                data-gesture-id="skeleton-toggle"
+                aria-pressed={showHandSkeleton}
+                onClick={toggleShowHandSkeleton}
+                className={`min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                  showHandSkeleton
+                    ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                    : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                Esqueleto 21 pts
+              </button>
+              <button
+                type="button"
                 data-gesture-id="menu-gesture-toggle"
                 aria-pressed={menuGestureEnabled}
                 onClick={toggleMenuGestureEnabled}
-                className={`col-span-2 min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                className={`min-h-9 cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                   menuGestureEnabled
                     ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
                     : 'border-white/10 bg-white/5 text-slate-400 hover:bg-white/10'
