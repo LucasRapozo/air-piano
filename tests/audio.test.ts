@@ -21,6 +21,18 @@ const toneMocks = vi.hoisted(() => {
     dispose: ReturnType<typeof vi.fn>;
   }
 
+  interface MockGainInstance {
+    gain: { value: number };
+    toDestination: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockStreamDestination {
+    stream: MediaStream;
+    disconnect: ReturnType<typeof vi.fn>;
+  }
+
   interface MockPolySynthInstance {
     voice: unknown;
     options: Record<string, unknown>;
@@ -48,6 +60,8 @@ const toneMocks = vi.hoisted(() => {
   const state = {
     start: vi.fn(async () => undefined),
     reverbInstances: [] as MockReverbInstance[],
+    gainInstances: [] as MockGainInstance[],
+    streamDestinations: [] as MockStreamDestination[],
     chorusInstances: [] as MockChorusInstance[],
     polySynthInstances: [] as MockPolySynthInstance[],
     samplerInstances: [] as MockSamplerInstance[],
@@ -55,12 +69,39 @@ const toneMocks = vi.hoisted(() => {
     reset() {
       this.start.mockClear();
       this.reverbInstances.length = 0;
+      this.gainInstances.length = 0;
+      this.streamDestinations.length = 0;
       this.chorusInstances.length = 0;
       this.polySynthInstances.length = 0;
       this.samplerInstances.length = 0;
       this.throwOnSamplerTrigger = false;
     },
   };
+
+  class MockGain implements MockGainInstance {
+    gain: { value: number };
+    toDestination = vi.fn(() => this);
+    connect = vi.fn(() => this);
+    dispose = vi.fn(() => this);
+
+    constructor(initialGain = 1) {
+      this.gain = { value: initialGain };
+      state.gainInstances.push(this);
+    }
+  }
+
+  function createMockContext() {
+    return {
+      createMediaStreamDestination: vi.fn(() => {
+        const dest: MockStreamDestination = {
+          stream: { id: `mock-stream-${state.streamDestinations.length + 1}` } as MediaStream,
+          disconnect: vi.fn(),
+        };
+        state.streamDestinations.push(dest);
+        return dest;
+      }),
+    };
+  }
 
   class MockReverb implements MockReverbInstance {
     wet: { value: number };
@@ -134,6 +175,8 @@ const toneMocks = vi.hoisted(() => {
     MockSynth,
     MockFMSynth,
     MockReverb,
+    MockGain,
+    createMockContext,
     MockChorus,
     MockPolySynth,
     MockSampler,
@@ -142,9 +185,11 @@ const toneMocks = vi.hoisted(() => {
 
 vi.mock('tone', () => ({
   start: toneMocks.state.start,
+  getContext: () => toneMocks.createMockContext(),
   Synth: toneMocks.MockSynth,
   FMSynth: toneMocks.MockFMSynth,
   Reverb: toneMocks.MockReverb,
+  Gain: toneMocks.MockGain,
   Chorus: toneMocks.MockChorus,
   PolySynth: toneMocks.MockPolySynth,
   Sampler: toneMocks.MockSampler,
@@ -307,6 +352,40 @@ describe('AudioEngine', () => {
     expect(toneMocks.state.reverbInstances).toHaveLength(1);
 
     engine.dispose();
+  });
+
+  it('exposes the master audio stream for recording and controls speaker mute independently', async () => {
+    const engine = new AudioEngine({
+      initialConfig: { preset: 'classic', reverbOn: true, reverbWet: 0.35, muteLocalAudio: true },
+    });
+
+    expect(engine.getAudioStream()).toBeNull();
+
+    await engine.unlock();
+
+    const speakerGain = toneMocks.state.gainInstances[0];
+    const streamDest = toneMocks.state.streamDestinations[0];
+    const reverb = toneMocks.state.reverbInstances[0];
+
+    expect(speakerGain).toBeDefined();
+    expect(speakerGain?.gain.value).toBe(0);
+    expect(speakerGain?.toDestination).toHaveBeenCalledTimes(1);
+    expect(streamDest).toBeDefined();
+    expect(engine.getAudioStream()).toBe(streamDest?.stream);
+    expect(reverb?.connect).toHaveBeenCalledWith(speakerGain);
+    expect(reverb?.connect).toHaveBeenCalledWith(streamDest);
+
+    engine.syncConfig({ preset: 'classic', reverbOn: true, muteLocalAudio: false });
+    expect(speakerGain?.gain.value).toBe(1);
+    expect(engine.getAudioStream()).toBe(streamDest?.stream);
+
+    engine.syncConfig({ preset: 'classic', reverbOn: true, muteLocalAudio: true });
+    expect(speakerGain?.gain.value).toBe(0);
+
+    engine.dispose();
+    expect(engine.getAudioStream()).toBeNull();
+    expect(speakerGain?.dispose).toHaveBeenCalledTimes(1);
+    expect(streamDest?.disconnect).toHaveBeenCalledTimes(1);
   });
 
   it('disposes all audio nodes and resets status to idle', async () => {

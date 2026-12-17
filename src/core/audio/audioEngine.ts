@@ -8,6 +8,7 @@ export interface AudioEngineConfig {
   preset: AudioPreset;
   reverbOn: boolean;
   reverbWet?: number;
+  muteLocalAudio?: boolean;
 }
 
 export interface AudioEngineOptions {
@@ -53,6 +54,7 @@ interface ResolvedAudioConfig {
   preset: AudioPreset;
   reverbOn: boolean;
   reverbWet: number;
+  muteLocalAudio: boolean;
 }
 
 function clampWet(wet: number, fallback: number): number {
@@ -68,6 +70,8 @@ export class AudioEngine {
   private readonly samplerTimeoutMs: number;
 
   private reverb: Tone.Reverb | null = null;
+  private speakerGain: Tone.Gain | null = null;
+  private streamDestination: MediaStreamAudioDestinationNode | null = null;
   private classicSampler: Tone.Sampler | null = null;
   private classicFallbackSynth: Tone.PolySynth<Tone.Synth> | null = null;
   private electricChorus: Tone.Chorus | null = null;
@@ -85,6 +89,7 @@ export class AudioEngine {
       preset: initial.preset ?? 'classic',
       reverbOn: initial.reverbOn ?? true,
       reverbWet: clampWet(initial.reverbWet ?? DEFAULT_REVERB_WET, DEFAULT_REVERB_WET),
+      muteLocalAudio: initial.muteLocalAudio ?? false,
     };
     this.statusListener = options.onStatusChange ?? null;
     this.samplerTimeoutMs = options.samplerTimeoutMs ?? DEFAULT_SAMPLER_TIMEOUT_MS;
@@ -96,6 +101,10 @@ export class AudioEngine {
 
   getSamplerStatus(): AudioSamplerStatus {
     return this.samplerStatus;
+  }
+
+  getAudioStream(): MediaStream | null {
+    return this.unlocked ? (this.streamDestination?.stream ?? null) : null;
   }
 
   async unlock(): Promise<void> {
@@ -113,12 +122,26 @@ export class AudioEngine {
     const reverb = new Tone.Reverb({
       decay: DEFAULT_REVERB_DECAY,
       wet: initialWet,
-    }).toDestination();
+    });
 
     await reverb.ready;
     if (token !== this.lifecycleToken) {
       reverb.dispose();
       return;
+    }
+
+    const speakerGain = new Tone.Gain(this.config.muteLocalAudio ? 0 : 1).toDestination();
+    reverb.connect(speakerGain);
+
+    let streamDestination: MediaStreamAudioDestinationNode | null = null;
+    try {
+      const context = Tone.getContext();
+      if (typeof context.createMediaStreamDestination === 'function') {
+        streamDestination = context.createMediaStreamDestination();
+        reverb.connect(streamDestination);
+      }
+    } catch {
+      streamDestination = null;
     }
 
     const classicFallbackSynth = new Tone.PolySynth(Tone.Synth, {
@@ -179,6 +202,8 @@ export class AudioEngine {
     synthPad.connect(reverb);
 
     this.reverb = reverb;
+    this.speakerGain = speakerGain;
+    this.streamDestination = streamDestination;
     this.classicFallbackSynth = classicFallbackSynth;
     this.electricChorus = electricChorus;
     this.electricSynth = electricSynth;
@@ -225,15 +250,20 @@ export class AudioEngine {
       nextConfig.reverbWet !== undefined
         ? clampWet(nextConfig.reverbWet, this.config.reverbWet)
         : this.config.reverbWet;
+    const muteLocalAudio = nextConfig.muteLocalAudio ?? this.config.muteLocalAudio;
 
     this.config = {
       preset: nextConfig.preset,
       reverbOn: nextConfig.reverbOn,
       reverbWet: nextWet,
+      muteLocalAudio,
     };
 
     if (this.reverb) {
       this.reverb.wet.value = nextConfig.reverbOn ? nextWet : 0;
+    }
+    if (this.speakerGain) {
+      this.speakerGain.gain.value = muteLocalAudio ? 0 : 1;
     }
   }
 
@@ -278,6 +308,20 @@ export class AudioEngine {
     if (this.reverb) {
       this.reverb.dispose();
       this.reverb = null;
+    }
+
+    if (this.speakerGain) {
+      this.speakerGain.dispose();
+      this.speakerGain = null;
+    }
+
+    if (this.streamDestination) {
+      try {
+        this.streamDestination.disconnect();
+      } catch {
+        // Ignore disconnect errors on torn-down AudioContext
+      }
+      this.streamDestination = null;
     }
 
     this.setStatus('idle');
