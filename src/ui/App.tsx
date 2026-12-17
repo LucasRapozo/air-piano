@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RecordingResult } from '@/core/recorder';
 import { AirPianoLoop } from '@/renderer';
+import { usePianoStore } from '@/store/usePianoStore';
 import { ChordBadge } from '@/ui/ChordBadge';
 import { FloatingMenu } from '@/ui/FloatingMenu';
 import { RecordingBadge } from '@/ui/RecordingBadge';
@@ -39,6 +40,73 @@ function downloadRecording(result: RecordingResult): void {
   window.setTimeout(() => {
     URL.revokeObjectURL(url);
   }, 1000);
+}
+
+function LayoutLockButton() {
+  const layoutLocked = usePianoStore((state) => state.layoutLocked);
+  const toggleLayoutLocked = usePianoStore((state) => state.toggleLayoutLocked);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+
+      if (event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        toggleLayoutLocked();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [toggleLayoutLocked]);
+
+  return (
+    <button
+      type="button"
+      aria-pressed={layoutLocked}
+      title="Travar ou destravar posição e tamanho do piano (tecla L)"
+      onClick={toggleLayoutLocked}
+      className={`pointer-events-auto absolute right-4 bottom-12 z-20 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-xl backdrop-blur-md transition ${
+        layoutLocked
+          ? 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+          : 'border-white/15 bg-slate-900/80 text-slate-200 hover:bg-slate-800/85'
+      }`}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className="h-3.5 w-3.5 shrink-0"
+        aria-hidden="true"
+      >
+        <rect x="4" y="11" width="16" height="10" rx="2" />
+        {layoutLocked ? (
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        ) : (
+          <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+        )}
+      </svg>
+      <span>{layoutLocked ? 'Layout Travado' : 'Travar Layout'}</span>
+      <kbd className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
+        L
+      </kbd>
+    </button>
+  );
 }
 
 export function App() {
@@ -227,10 +295,12 @@ export function App() {
             }}
           />
           <ChordBadge />
+          <LayoutLockButton />
 
           <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
             <p className="rounded-full border border-white/10 bg-slate-900/70 px-4 py-1 text-xs text-slate-200 backdrop-blur-md">
-              Pinça dupla (👌👌) para mover e redimensionar • Aponte no menu para ajustar
+              Pinça dupla (👌👌) para mover e redimensionar • Tecla L trava o layout • Aponte no
+              menu para ajustar
             </p>
           </footer>
         </>
