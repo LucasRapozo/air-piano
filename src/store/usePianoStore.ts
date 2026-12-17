@@ -1,6 +1,8 @@
 import { create } from 'zustand';
+import type { MidiOutputInfo } from '@/core/midi';
 import type { DetectedChord, ScaleRoot, ScaleType } from '@/core/music';
 import { DEFAULT_PIANO_BOX, clampPianoBox, type PianoBox } from '@/core/piano';
+import type { RecordingMode } from '@/core/recorder';
 
 export type PianoPreset = 'classic' | 'electric' | 'synth';
 
@@ -26,6 +28,14 @@ export interface PianoConfig {
   scaleType: ScaleType;
   detectedChord: DetectedChord;
   pianoBox: PianoBox;
+  recordingMode: RecordingMode;
+  isRecording: boolean;
+  recordingStartedAt: number | null;
+  midiSupported: boolean;
+  midiConnected: boolean;
+  midiOutputs: MidiOutputInfo[];
+  selectedMidiOutputId: string | null;
+  muteLocalAudio: boolean;
 }
 
 export interface PianoActions {
@@ -50,6 +60,14 @@ export interface PianoActions {
   setDetectedChord: (chord: DetectedChord) => void;
   setPianoBox: (box: PianoBox) => void;
   resetPianoBox: () => void;
+  setRecordingMode: (recordingMode: RecordingMode) => void;
+  setRecordingState: (isRecording: boolean, startedAt?: number | null) => void;
+  setMidiSupported: (midiSupported: boolean) => void;
+  setMidiConnected: (midiConnected: boolean) => void;
+  setMidiOutputs: (outputs: readonly MidiOutputInfo[]) => void;
+  setSelectedMidiOutputId: (id: string | null) => void;
+  setMuteLocalAudio: (muteLocalAudio: boolean) => void;
+  toggleMuteLocalAudio: () => void;
   resetConfig: () => void;
 }
 
@@ -78,6 +96,14 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   scaleType: 'off',
   detectedChord: { symbol: null, notes: [] },
   pianoBox: { ...DEFAULT_PIANO_BOX },
+  recordingMode: 'video',
+  isRecording: false,
+  recordingStartedAt: null,
+  midiSupported: false,
+  midiConnected: false,
+  midiOutputs: [],
+  selectedMidiOutputId: null,
+  muteLocalAudio: false,
 };
 
 function clampBaseOctave(octave: number, current: number): number {
@@ -144,10 +170,40 @@ export const usePianoStore = create<PianoStore>((set) => ({
     }),
   setPianoBox: (box) => set({ pianoBox: clampPianoBox(box) }),
   resetPianoBox: () => set({ pianoBox: { ...DEFAULT_PIANO_BOX } }),
-  resetConfig: () =>
+  setRecordingMode: (recordingMode) => set({ recordingMode }),
+  setRecordingState: (isRecording, startedAt) =>
     set({
+      isRecording,
+      recordingStartedAt: isRecording ? (startedAt ?? Date.now()) : null,
+    }),
+  setMidiSupported: (midiSupported) => set({ midiSupported }),
+  setMidiConnected: (midiConnected) => set({ midiConnected }),
+  setMidiOutputs: (outputs) =>
+    set((state) => {
+      const copiedOutputs = outputs.map((output) => ({ ...output }));
+      const selectedStillExists =
+        state.selectedMidiOutputId !== null &&
+        copiedOutputs.some((output) => output.id === state.selectedMidiOutputId);
+      return {
+        midiOutputs: copiedOutputs,
+        selectedMidiOutputId: selectedStillExists ? state.selectedMidiOutputId : null,
+        muteLocalAudio: selectedStillExists ? state.muteLocalAudio : false,
+      };
+    }),
+  setSelectedMidiOutputId: (selectedMidiOutputId) =>
+    set((state) => ({
+      selectedMidiOutputId,
+      muteLocalAudio: selectedMidiOutputId === null ? false : state.muteLocalAudio,
+    })),
+  setMuteLocalAudio: (muteLocalAudio) => set({ muteLocalAudio }),
+  toggleMuteLocalAudio: () => set((state) => ({ muteLocalAudio: !state.muteLocalAudio })),
+  resetConfig: () =>
+    set((state) => ({
       ...DEFAULT_PIANO_CONFIG,
       detectedChord: { symbol: null, notes: [] },
       pianoBox: { ...DEFAULT_PIANO_BOX },
-    }),
+      midiSupported: state.midiSupported,
+      midiConnected: state.midiConnected,
+      midiOutputs: state.midiOutputs.map((output) => ({ ...output })),
+    })),
 }));
