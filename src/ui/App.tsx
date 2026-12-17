@@ -109,6 +109,20 @@ function LayoutLockButton() {
   );
 }
 
+function FooterHint() {
+  const touchMode = usePianoStore((state) => state.touchMode);
+
+  return (
+    <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
+      <p className="rounded-full border border-white/10 bg-slate-900/70 px-4 py-1 text-xs text-slate-200 backdrop-blur-md">
+        {touchMode === 'overhead'
+          ? 'Descanse os dedos abaixo da linha e avance para tocar • Pinça dupla (👌👌) para ajustar • Tecla L trava o layout'
+          : 'Pinça dupla (👌👌) para mover e redimensionar • Tecla L trava o layout • Aponte no menu para ajustar'}
+      </p>
+    </footer>
+  );
+}
+
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cursorCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -296,13 +310,7 @@ export function App() {
           />
           <ChordBadge />
           <LayoutLockButton />
-
-          <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
-            <p className="rounded-full border border-white/10 bg-slate-900/70 px-4 py-1 text-xs text-slate-200 backdrop-blur-md">
-              Pinça dupla (👌👌) para mover e redimensionar • Tecla L trava o layout • Aponte no
-              menu para ajustar
-            </p>
-          </footer>
+          <FooterHint />
         </>
       ) : (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/80 px-4 backdrop-blur-sm">
