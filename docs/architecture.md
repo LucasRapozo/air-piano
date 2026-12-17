@@ -9,28 +9,29 @@ O **Air Piano** é uma aplicação web 100% *client-side* que transforma a webca
 1. **Separação estrita entre Motor Real-Time e UI:** O loop de 60 FPS (`requestAnimationFrame`) executa inteiramente em TypeScript puro dentro de `src/core/` e `src/renderer/`, sem disparar *re-renders* do React a cada frame.
 2. **Testabilidade do Domínio:** Regras de geometria, *hit-test*, suavização de landmarks, detecção de gestos, teoria musical, Web MIDI, gravação e redução de resolução de vídeo são funções ou classes puras, testáveis de forma determinística via Vitest.
 3. **Privacidade by Design:** Frames da câmera e áudio gerado nunca deixam o dispositivo do usuário.
-4. **Eficiência e Baixa Latência:** Inferência do MediaPipe executada sobre um `<canvas>` *offscreen* reutilizável com largura máxima limitada a `640 px` (mantendo o Canvas de exibição nítido), zero *layout thrashing* na leitura dos controles do HUD e áudio sobre Web Audio API (`Tone.js`).
+4. **Eficiência e Baixa Latência:** Inferência do MediaPipe executada sobre `<canvas>` *offscreen* reutilizável com largura máxima limitada a `640 px` (mantendo o Canvas principal nítido), limitação para `~20 Hz` durante gravação em vídeo, cache de geometria do menu por gestos contra *layout thrashing* e áudio sobre Web Audio API (`Tone.js`) com captura PCM contínua via `AudioWorklet`.
 
 ## 3. Pipeline de Dados por Frame
 
 ```mermaid
 flowchart LR
-    A[Webcam HD] --> B["Vision: Offscreen <= 640px + HandLandmarker"]
-    B --> C["Gestures: OneEuroFilter + Pinça OK Dupla / Toque (Frontal | Overhead)"]
-    C --> D[Piano: Layout Normalizado & Hit-Test]
-    D --> E[Music: Escalas & Acordes]
-    D --> F[Audio: Tone.Sampler / PolySynth + Reverb]
-    D --> G[MIDI: Web MIDI API]
-    F --> H["Recorder: WebCodecs MP4 Worker / MediaRecorder Fallback"]
-    C --> I[Renderer: Canvas 2D + Temas]
+    A["Webcam HD"] --> B["Vision: Offscreen <= 640px + HandLandmarker"]
+    B --> C["Gestures: OneEuroFilter + Pinça OK (layoutLocked) / Toque (touchMode)"]
+    C --> D["Piano: Layout Normalizado & Hit-Test"]
+    D --> E["Music: Escalas & Acordes"]
+    D --> F["Audio: Tone.Sampler / PolySynth + Reverb + AudioWorklet PCM Tap"]
+    D --> G["MIDI: Web MIDI API"]
+    F --> H["Recorder: WebCodecs MP4 Worker (mp4Encoder.worker.ts) / MediaRecorder Fallback"]
+    C --> I["Renderer: Canvas 2D + Temas + ~20 Hz Cap em Vídeo"]
     D --> I
     I --> H
-    E -. Eventos discretos .-> J[Zustand Store]
-    J -. Configurações .-> C
-    J -. Configurações .-> D
-    J -. Configurações .-> F
-    J -. Configurações .-> G
-    J <--> K[UI: React + Tailwind HUD]
+    E -. "Eventos discretos" .-> J["Zustand Store"]
+    J -. "Configurações (touchMode, layoutLocked, etc.)" .-> C
+    J -. "Configurações" .-> D
+    J -. "Configurações" .-> F
+    J -. "Configurações" .-> G
+    J -. "Configurações e Vídeo" .-> I
+    J <--> K["UI: React + Tailwind HUD"]
 ```
 
 ### Responsabilidade de Cada Camada
@@ -64,28 +65,81 @@ air-piano/
 │       ├── 003-relative-velocity-touch-detection.md
 │       ├── 004-bimanual-spatial-gestures.md
 │       ├── 005-audio-and-music-theory-engines.md
-│       └── 006-web-midi-and-local-recording.md
+│       ├── 006-web-midi-and-local-recording.md
+│       ├── 007-2d-overhead-trigger-line.md
+│       ├── 008-webcodecs-mp4-worker-recording.md
+│       └── 009-realtime-performance-optimizations.md
 ├── src/
 │   ├── core/
 │   │   ├── audio/
+│   │   │   ├── audioEngine.ts
+│   │   │   ├── index.ts
+│   │   │   └── pcmCapture.ts
 │   │   ├── gestures/
+│   │   │   ├── index.ts
+│   │   │   ├── menuGesture.ts
+│   │   │   ├── smoothing.ts
+│   │   │   ├── spatialGestures.ts
+│   │   │   └── touchDetector.ts
 │   │   ├── midi/
+│   │   │   ├── index.ts
+│   │   │   └── midiController.ts
 │   │   ├── music/
+│   │   │   ├── chordDetector.ts
+│   │   │   ├── index.ts
+│   │   │   └── scales.ts
 │   │   ├── piano/
+│   │   │   ├── index.ts
+│   │   │   └── keyboardLayout.ts
 │   │   ├── recorder/
+│   │   │   ├── index.ts
+│   │   │   ├── mediaRecorder.ts
+│   │   │   ├── mp4Encoder.worker.ts
+│   │   │   ├── mp4EncoderSession.ts
+│   │   │   ├── recordingController.ts
+│   │   │   ├── webCodecsRecorder.ts
+│   │   │   └── webCodecsUtils.ts
 │   │   └── vision/
+│   │       ├── handTracker.ts
+│   │       └── index.ts
 │   ├── renderer/
+│   │   ├── canvasRenderer.ts
+│   │   ├── index.ts
+│   │   ├── realtimeLoop.ts
+│   │   └── themes.ts
 │   ├── store/
+│   │   └── usePianoStore.ts
 │   ├── ui/
 │   │   ├── App.tsx
 │   │   ├── ChordBadge.tsx
 │   │   ├── FloatingMenu.tsx
 │   │   └── RecordingBadge.tsx
-│   └── main.tsx
+│   ├── index.css
+│   ├── main.tsx
+│   └── vite-env.d.ts
 ├── tests/
+│   ├── audio.test.ts
+│   ├── gestures.test.ts
+│   ├── menuGesture.test.ts
+│   ├── midi.test.ts
+│   ├── music.test.ts
+│   ├── piano.test.ts
+│   ├── recorder.test.ts
+│   ├── renderer.test.ts
+│   ├── spatialGestures.test.ts
+│   ├── store.test.ts
+│   └── vision.test.ts
+├── .gitignore
+├── .prettierignore
+├── .prettierrc
 ├── CONTRIBUTING.md
 ├── LICENSE
 ├── README.md
+├── eslint.config.js
+├── index.html
+├── package-lock.json
+├── package.json
+├── tsconfig.json
 ├── vite.config.ts
 └── vitest.config.ts
 ```
