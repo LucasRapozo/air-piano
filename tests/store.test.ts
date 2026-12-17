@@ -33,6 +33,8 @@ describe('usePianoStore', () => {
     expect(state.invertKeys).toBe(false);
     expect(state.mirrorCamera).toBe(true);
     expect(state.flipCameraVertical).toBe(false);
+    expect(state.touchMode).toBe('frontal');
+    expect(state.showHandSkeleton).toBe(false);
     expect(state.touchSensitivity).toBe(0.35);
     expect(state.theme).toBe('ocean');
     expect(state.samplerStatus).toBe('idle');
@@ -111,6 +113,9 @@ describe('usePianoStore', () => {
       toggleMirrorCamera,
       setFlipCameraVertical,
       toggleFlipCameraVertical,
+      setTouchMode,
+      setShowHandSkeleton,
+      toggleShowHandSkeleton,
       setMenuGestureEnabled,
       toggleMenuGestureEnabled,
       setMuteLocalAudio,
@@ -136,6 +141,16 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().flipCameraVertical).toBe(true);
     toggleFlipCameraVertical();
     expect(usePianoStore.getState().flipCameraVertical).toBe(false);
+
+    setTouchMode('overhead');
+    expect(usePianoStore.getState().touchMode).toBe('overhead');
+    setTouchMode('frontal');
+    expect(usePianoStore.getState().touchMode).toBe('frontal');
+
+    setShowHandSkeleton(true);
+    expect(usePianoStore.getState().showHandSkeleton).toBe(true);
+    toggleShowHandSkeleton();
+    expect(usePianoStore.getState().showHandSkeleton).toBe(false);
 
     setMenuGestureEnabled(false);
     expect(usePianoStore.getState().menuGestureEnabled).toBe(false);
@@ -310,6 +325,8 @@ describe('usePianoStore', () => {
     store.setInvertKeys(true);
     store.setMirrorCamera(false);
     store.setFlipCameraVertical(true);
+    store.setTouchMode('overhead');
+    store.setShowHandSkeleton(true);
     store.setTouchSensitivity(0.8);
     store.setTheme('emerald');
     store.setSamplerStatus('fallback');
@@ -338,6 +355,8 @@ describe('usePianoStore', () => {
       invertKeys: resetState.invertKeys,
       mirrorCamera: resetState.mirrorCamera,
       flipCameraVertical: resetState.flipCameraVertical,
+      touchMode: resetState.touchMode,
+      showHandSkeleton: resetState.showHandSkeleton,
       touchSensitivity: resetState.touchSensitivity,
       theme: resetState.theme,
       samplerStatus: resetState.samplerStatus,

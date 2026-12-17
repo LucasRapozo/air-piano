@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { TouchMode } from '@/core/gestures';
 import type { MidiOutputInfo } from '@/core/midi';
 import type { DetectedChord, ScaleRoot, ScaleType } from '@/core/music';
 import { DEFAULT_PIANO_BOX, clampPianoBox, type PianoBox } from '@/core/piano';
@@ -21,6 +22,8 @@ export interface PianoConfig {
   invertKeys: boolean;
   mirrorCamera: boolean;
   flipCameraVertical: boolean;
+  touchMode: TouchMode;
+  showHandSkeleton: boolean;
   touchSensitivity: number;
   theme: PianoThemeId;
   samplerStatus: SamplerStatus;
@@ -53,6 +56,9 @@ export interface PianoActions {
   toggleMirrorCamera: () => void;
   setFlipCameraVertical: (flipCameraVertical: boolean) => void;
   toggleFlipCameraVertical: () => void;
+  setTouchMode: (touchMode: TouchMode) => void;
+  setShowHandSkeleton: (showHandSkeleton: boolean) => void;
+  toggleShowHandSkeleton: () => void;
   setTouchSensitivity: (sensitivity: number) => void;
   setTheme: (theme: PianoThemeId) => void;
   setSamplerStatus: (status: SamplerStatus) => void;
@@ -92,6 +98,8 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   invertKeys: false,
   mirrorCamera: true,
   flipCameraVertical: false,
+  touchMode: 'frontal',
+  showHandSkeleton: false,
   touchSensitivity: 0.35,
   theme: 'ocean',
   samplerStatus: 'idle',
@@ -157,6 +165,9 @@ export const usePianoStore = create<PianoStore>((set) => ({
   setFlipCameraVertical: (flipCameraVertical) => set({ flipCameraVertical }),
   toggleFlipCameraVertical: () =>
     set((state) => ({ flipCameraVertical: !state.flipCameraVertical })),
+  setTouchMode: (touchMode) => set({ touchMode }),
+  setShowHandSkeleton: (showHandSkeleton) => set({ showHandSkeleton }),
+  toggleShowHandSkeleton: () => set((state) => ({ showHandSkeleton: !state.showHandSkeleton })),
   setTouchSensitivity: (sensitivity) =>
     set((state) => ({
       touchSensitivity: clampTouchSensitivity(sensitivity, state.touchSensitivity),
