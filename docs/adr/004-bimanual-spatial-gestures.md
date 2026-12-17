@@ -22,7 +22,7 @@ Adotar dois gestos complementares com limiares geométricos rigorosos e compensa
    * Isso permite expandir o teclado de ponta a ponta mantendo ambas as palmas dentro da zona segura de rastreamento da câmera.
 
 3. **Configuração Padrão e Orientação:**
-   * Iniciar com **2 oitavas (25 teclas, C3–C5: 15 brancas e 10 pretas)** em opacidade semitransparente (40–60% em repouso, ~95% ao tocar), com controles de `Oitava -/+`, espelhamento de câmera e inversão graves/agudos.
+   * Iniciar com **2 oitavas (25 teclas, C3–C5: 15 brancas e 10 pretas)** em opacidade semitransparente (40–60% em repouso, ~95% ao tocar), com controles de `Oitava -/+`, espelhamento horizontal (`mirrorCamera`), inversão vertical da câmera (`flipCameraVertical`) para posicionamento *overhead*/mesa (mantendo piano, rótulos e HUD sempre em pé) e inversão graves/agudos (`invertKeys`).
 
 4. **Sustain:** Adiado para o backlog pós-v1.0 por não haver gesto ergonômico livre de conflitos no ar neste momento.
 

@@ -37,7 +37,7 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 | **Centralizar / Ancorar piano** | Segure **1 mão em Palma Aberta (✋)** parada por `750 ms` | Centraliza a *bounding box* do piano na posição da palma |
 | **Mover e redimensionar** | Faça **Pinça Dupla** (polegar + indicador nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela) |
 | **Navegar no menu por gestos** | Aponte o dedo indicador sobre um botão (`700 ms`) ou faça pinça rápida | Aciona botões e controles do HUD sem usar o mouse |
-| **Orientação & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Espelhar`, `Inverter`) | Adapta o piano entre `C1` e `C6` para câmera frontal ou traseira |
+| **Orientação & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Espelhar Horizontal`, `Inverter Vertical`, `Inverter Piano`) | Adapta o piano entre `C1` e `C6` para câmera frontal, traseira ou *overhead* (mesa), mantendo o teclado sempre em pé |
 
 ## Compatibilidade de Navegadores
 
