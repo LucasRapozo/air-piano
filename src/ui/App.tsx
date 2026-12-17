@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AirPianoLoop } from '@/renderer';
+import { ChordBadge } from '@/ui/ChordBadge';
 import { FloatingMenu } from '@/ui/FloatingMenu';
 
 type AppStatus = 'idle' | 'loading' | 'running' | 'error';
@@ -90,6 +91,7 @@ export function App() {
       {status === 'running' ? (
         <>
           <FloatingMenu onStop={handleStop} />
+          <ChordBadge />
 
           <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
             <p className="rounded-full border border-white/10 bg-slate-900/70 px-4 py-1 text-xs text-slate-200 backdrop-blur-md">

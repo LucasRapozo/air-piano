@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { SCALE_ROOTS, type ScaleRoot, type ScaleType } from '@/core/music';
 import { PIANO_THEME_LIST } from '@/renderer';
 import {
   MAX_BASE_OCTAVE,
@@ -28,11 +29,27 @@ const OCTAVE_OPTIONS: ReadonlyArray<{ count: NumOctaves; label: string }> = [
   { count: 2, label: '2 Oitavas (25)' },
 ];
 
+const SCALE_TYPE_OPTIONS: ReadonlyArray<{ id: ScaleType; label: string; slug: string }> = [
+  { id: 'off', label: 'Off', slug: 'off' },
+  { id: 'major', label: 'Maior', slug: 'major' },
+  { id: 'minor', label: 'Menor', slug: 'minor' },
+  { id: 'major pentatonic', label: 'Pent. Maior', slug: 'major-pentatonic' },
+  { id: 'minor pentatonic', label: 'Pent. Menor', slug: 'minor-pentatonic' },
+  { id: 'blues', label: 'Blues', slug: 'blues' },
+];
+
 const REVERB_GESTURE_STEP = 0.15;
 const SENSITIVITY_STEP = 0.05;
 
 function roundTwoDecimals(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function cycleScaleRoot(current: ScaleRoot, delta: -1 | 1): ScaleRoot {
+  const index = SCALE_ROOTS.indexOf(current);
+  const currentIndex = index >= 0 ? index : 0;
+  const nextIndex = (currentIndex + delta + SCALE_ROOTS.length) % SCALE_ROOTS.length;
+  return SCALE_ROOTS[nextIndex] ?? 'C';
 }
 
 function getSamplerBadge(status: SamplerStatus): { label: string; className: string } | null {
@@ -71,6 +88,8 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
   const theme = usePianoStore((state) => state.theme);
   const samplerStatus = usePianoStore((state) => state.samplerStatus);
   const menuGestureEnabled = usePianoStore((state) => state.menuGestureEnabled);
+  const scaleRoot = usePianoStore((state) => state.scaleRoot);
+  const scaleType = usePianoStore((state) => state.scaleType);
 
   const shiftOctave = usePianoStore((state) => state.shiftOctave);
   const setNumOctaves = usePianoStore((state) => state.setNumOctaves);
@@ -82,11 +101,16 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
   const setTouchSensitivity = usePianoStore((state) => state.setTouchSensitivity);
   const setTheme = usePianoStore((state) => state.setTheme);
   const toggleMenuGestureEnabled = usePianoStore((state) => state.toggleMenuGestureEnabled);
+  const setScaleRoot = usePianoStore((state) => state.setScaleRoot);
+  const setScaleType = usePianoStore((state) => state.setScaleType);
   const resetPianoBox = usePianoStore((state) => state.resetPianoBox);
 
   const samplerBadge = getSamplerBadge(samplerStatus);
   const totalKeys = numOctaves * 12 + 1;
   const rangeLabel = `C${baseOctave}–C${baseOctave + numOctaves} (${totalKeys})`;
+  const activeScaleOption = SCALE_TYPE_OPTIONS.find((option) => option.id === scaleType);
+  const activeScaleLabel =
+    scaleType !== 'off' && activeScaleOption ? `${scaleRoot} ${activeScaleOption.label}` : null;
 
   if (!expanded) {
     return (
@@ -129,6 +153,11 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
             <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-200">
               {rangeLabel}
             </span>
+            {activeScaleLabel && (
+              <span className="rounded-full border border-sky-400/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-200">
+                Escala: {activeScaleLabel}
+              </span>
+            )}
             {samplerBadge && (
               <span
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${samplerBadge.className}`}
@@ -431,6 +460,60 @@ export function FloatingMenu({ onStop }: FloatingMenuProps) {
               >
                 Menu Gestos: {menuGestureEnabled ? 'ON' : 'OFF'}
               </button>
+            </div>
+          </section>
+
+          {/* Guia de Escala */}
+          <section className="rounded-xl border border-white/10 bg-slate-950/45 p-2.5 md:col-span-2 lg:col-span-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <p className="mr-1 text-[11px] font-medium tracking-wider text-slate-400 uppercase">
+                  Guia de Escala
+                </p>
+                <button
+                  type="button"
+                  data-gesture-id="scale-root-prev"
+                  aria-label="Tônica anterior"
+                  onClick={() => setScaleRoot(cycleScaleRoot(scaleRoot, -1))}
+                  className="min-h-9 cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/15"
+                >
+                  Anterior
+                </button>
+                <span className="min-w-8 text-center font-mono text-xs font-semibold text-white">
+                  {scaleRoot}
+                </span>
+                <button
+                  type="button"
+                  data-gesture-id="scale-root-next"
+                  aria-label="Próxima tônica"
+                  onClick={() => setScaleRoot(cycleScaleRoot(scaleRoot, 1))}
+                  className="min-h-9 cursor-pointer rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-white/15"
+                >
+                  Próxima
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SCALE_TYPE_OPTIONS.map((option) => {
+                  const isSelected = scaleType === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      data-gesture-id={`scale-type-${option.slug}`}
+                      aria-pressed={isSelected}
+                      onClick={() => setScaleType(option.id)}
+                      className={`min-h-9 cursor-pointer rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                        isSelected
+                          ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </section>
         </div>
