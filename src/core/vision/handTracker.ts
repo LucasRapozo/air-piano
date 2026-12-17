@@ -12,6 +12,9 @@ export const DEFAULT_MODEL_ASSET_PATH =
 const DEFAULT_IDEAL_WIDTH = 1280;
 const DEFAULT_IDEAL_HEIGHT = 720;
 const NUM_HANDS = 2;
+const DEFAULT_MIN_HAND_DETECTION_CONFIDENCE = 0.35;
+const DEFAULT_MIN_HAND_PRESENCE_CONFIDENCE = 0.35;
+const DEFAULT_MIN_TRACKING_CONFIDENCE = 0.45;
 
 export type HandednessLabel = 'Left' | 'Right' | 'Unknown';
 
@@ -246,6 +249,9 @@ export class HandTracker {
         },
         runningMode: 'VIDEO',
         numHands: NUM_HANDS,
+        minHandDetectionConfidence: DEFAULT_MIN_HAND_DETECTION_CONFIDENCE,
+        minHandPresenceConfidence: DEFAULT_MIN_HAND_PRESENCE_CONFIDENCE,
+        minTrackingConfidence: DEFAULT_MIN_TRACKING_CONFIDENCE,
       };
       return HandLandmarker.createFromOptions(visionFileset, options);
     };
