@@ -429,4 +429,109 @@ describe('camera orientation & cover coordinate mapping', () => {
     expect(lastSkeletonMoveIdx).toBeGreaterThanOrEqual(0);
     expect(fingerHaloArcIdx).toBeGreaterThan(lastSkeletonMoveIdx);
   });
+
+  it('draws armed fingertip ring only when finger.armed is true and not pulsing', () => {
+    const createTrackingCtx = () => {
+      const radii: number[] = [];
+      const ctx = {
+        fillStyle: '',
+        strokeStyle: '',
+        globalAlpha: 1,
+        lineWidth: 1,
+        font: '',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        fillRect: vi.fn(),
+        strokeRect: vi.fn(),
+        fillText: vi.fn(),
+        beginPath: vi.fn(),
+        arc: vi.fn((_x: number, _y: number, radius: number) => {
+          radii.push(radius);
+        }),
+        fill: vi.fn(),
+        stroke: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        setLineDash: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        scale: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D;
+      return { ctx, radii };
+    };
+
+    const keys = buildKeyboardLayout(DEFAULT_PIANO_BOX, {
+      baseOctave: 3,
+      numOctaves: 1,
+      invertKeys: false,
+    });
+    const projection = computeCoverProjection(1280, 720, 1280, 720);
+
+    const baseFinger: FingerSnapshot = {
+      id: `hand-0-${FINGERTIP_LANDMARK_INDICES[1]}`,
+      handId: 'hand-0',
+      landmarkIndex: FINGERTIP_LANDMARK_INDICES[1],
+      x: 0.45,
+      y: 0.65,
+      vyRel: 0,
+      state: 'LIFTED',
+      armed: true,
+      hoveredNote: 'C3',
+      triggeredThisFrame: false,
+    };
+
+    const armedRender = createTrackingCtx();
+    renderFrame(armedRender.ctx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      fingers: [baseFinger],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+    expect(armedRender.radii).toContain(14);
+
+    const unarmedRender = createTrackingCtx();
+    renderFrame(unarmedRender.ctx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      fingers: [{ ...baseFinger, state: 'RESTING', armed: false }],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+    expect(unarmedRender.radii).not.toContain(14);
+
+    const pulsingRender = createTrackingCtx();
+    renderFrame(pulsingRender.ctx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      fingers: [{ ...baseFinger, armed: true, triggeredThisFrame: true }],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+    expect(pulsingRender.radii).not.toContain(14);
+    expect(pulsingRender.radii).toContain(18);
+  });
 });

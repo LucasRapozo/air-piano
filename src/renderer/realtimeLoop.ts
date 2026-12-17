@@ -219,6 +219,7 @@ export class AirPianoLoop {
   private lastMirrorCamera: boolean | null = null;
   private lastFlipCameraVertical: boolean | null = null;
   private lastTouchMode: TouchMode | null = null;
+  private lastLayoutLocked: boolean | null = null;
 
   private cachedScaleInfo: ScaleChromaInfo = getScaleChromaSet('C', 'off');
   private lastScaleRoot: ScaleRoot | null = null;
@@ -453,6 +454,7 @@ export class AirPianoLoop {
     this.lastMirrorCamera = null;
     this.lastFlipCameraVertical = null;
     this.lastTouchMode = null;
+    this.lastLayoutLocked = null;
     this.lastScaleRoot = null;
     this.lastScaleType = null;
     this.cachedScaleInfo = getScaleChromaSet('C', 'off');
@@ -684,6 +686,12 @@ export class AirPianoLoop {
       this.lastFingers = [];
     }
 
+    if (config.layoutLocked && this.lastLayoutLocked === false) {
+      this.spatialGestureDetector.reset();
+      this.lastSpatialGesture = null;
+    }
+    this.lastLayoutLocked = config.layoutLocked;
+
     if (config.pianoBox !== this.lastStorePianoBox) {
       this.activePianoBox = { ...config.pianoBox };
       this.lastStorePianoBox = config.pianoBox;
@@ -732,35 +740,43 @@ export class AirPianoLoop {
             z: point.z,
           };
         }),
+        ...(hand.worldLandmarks ? { worldLandmarks: hand.worldLandmarks } : {}),
       }));
 
       this.lastProjectedHands = projectedHands;
 
-      const spatialResult = this.spatialGestureDetector.update(
-        projectedHands,
-        this.activePianoBox,
-        nowMs,
-      );
+      let spatialSuppressTouch = false;
+      if (config.layoutLocked) {
+        this.spatialGestureDetector.reset();
+        this.lastSpatialGesture = null;
+      } else {
+        const spatialResult = this.spatialGestureDetector.update(
+          projectedHands,
+          this.activePianoBox,
+          nowMs,
+        );
 
-      if (spatialResult.nextBox) {
-        this.activePianoBox = spatialResult.nextBox;
+        if (spatialResult.nextBox) {
+          this.activePianoBox = spatialResult.nextBox;
+        }
+
+        if (spatialResult.committedBox) {
+          usePianoStore.getState().setPianoBox(spatialResult.committedBox);
+          const storedBox = usePianoStore.getState().pianoBox;
+          this.lastStorePianoBox = storedBox;
+          this.activePianoBox = { ...storedBox };
+        }
+
+        this.lastSpatialGesture = {
+          doublePinch: spatialResult.doublePinch,
+        };
+        spatialSuppressTouch = spatialResult.suppressTouch;
       }
-
-      if (spatialResult.committedBox) {
-        usePianoStore.getState().setPianoBox(spatialResult.committedBox);
-        const storedBox = usePianoStore.getState().pianoBox;
-        this.lastStorePianoBox = storedBox;
-        this.activePianoBox = { ...storedBox };
-      }
-
-      this.lastSpatialGesture = {
-        doublePinch: spatialResult.doublePinch,
-      };
 
       this.ensureLayoutUpToDate(config);
       this.ensureScaleUpToDate(config);
 
-      const menuEnabled = config.menuGestureEnabled && !spatialResult.suppressTouch;
+      const menuEnabled = config.menuGestureEnabled && !spatialSuppressTouch;
       const layoutSnapshot = menuEnabled ? this.getMenuLayoutSnapshot(nowMs) : null;
       const menuDom = layoutSnapshot
         ? layoutSnapshot.menuDom
@@ -791,7 +807,7 @@ export class AirPianoLoop {
         menuBounds: menuDom.menuBounds,
         timestampMs: nowMs,
         enabled: config.menuGestureEnabled,
-        spatialGestureActive: spatialResult.suppressTouch,
+        spatialGestureActive: spatialSuppressTouch,
       });
 
       if (menuResult.isOverMenu && menuResult.cursor && layoutSnapshot) {
@@ -820,7 +836,7 @@ export class AirPianoLoop {
         this.lastMenuCursor = null;
       }
 
-      const suppressTouch = spatialResult.suppressTouch || menuResult.suppressTouch;
+      const suppressTouch = spatialSuppressTouch || menuResult.suppressTouch;
       if (suppressTouch) {
         this.touchDetector.reset();
         this.lastFingers = [];

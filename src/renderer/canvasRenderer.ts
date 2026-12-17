@@ -348,12 +348,21 @@ function drawFingerMarkersLayer(
     const cx = finger.x * width;
     const cy = finger.y * height;
     const isPulsing = finger.triggeredThisFrame || (fingerPulseUntil.get(finger.id) ?? 0) > nowMs;
+    const isArmed = finger.armed && !isPulsing;
     const isHoveringKey = finger.hoveredNote !== null;
 
     ctx.beginPath();
     ctx.arc(cx, cy, isPulsing ? 18 : 11, 0, Math.PI * 2);
     ctx.fillStyle = isPulsing ? theme.fingerPulseHalo : 'rgba(248, 250, 252, 0.16)';
     ctx.fill();
+
+    if (isArmed) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = theme.accentRgba;
+      ctx.stroke();
+    }
 
     ctx.beginPath();
     ctx.arc(cx, cy, isPulsing ? 7 : 5, 0, Math.PI * 2);
