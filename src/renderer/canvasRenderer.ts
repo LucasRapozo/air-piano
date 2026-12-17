@@ -1,5 +1,5 @@
-import type { FingerSnapshot } from '@/core/gestures';
-import type { PianoKey } from '@/core/piano';
+import type { DoublePinchGestureState, FingerSnapshot, PrayingGestureState } from '@/core/gestures';
+import type { PianoBox, PianoKey } from '@/core/piano';
 
 export interface VideoProjection {
   offsetX: number;
@@ -10,16 +10,31 @@ export interface VideoProjection {
   canvasH: number;
 }
 
+export interface PrayingConfirmPulse {
+  x: number;
+  y: number;
+  startedAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface SpatialGestureVisualState {
+  praying: PrayingGestureState;
+  doublePinch: DoublePinchGestureState;
+}
+
 export interface RenderFrameOptions {
   width: number;
   height: number;
   video: HTMLVideoElement | null;
   mirrorCamera: boolean;
   projection: VideoProjection;
+  pianoBox: PianoBox;
   keys: readonly PianoKey[];
   fingers: readonly FingerSnapshot[];
   activeKeyUntil: ReadonlyMap<string, number>;
   fingerPulseUntil: ReadonlyMap<string, number>;
+  spatialGesture: SpatialGestureVisualState | null;
+  prayingConfirmPulse: PrayingConfirmPulse | null;
   nowMs: number;
 }
 
@@ -180,6 +195,177 @@ function drawFingerMarkersLayer(
   }
 }
 
+function drawPrayingFeedback(
+  ctx: CanvasRenderingContext2D,
+  praying: PrayingGestureState,
+  width: number,
+  height: number,
+): void {
+  if (!praying.active || !praying.center) {
+    return;
+  }
+
+  const cx = praying.center.x * width;
+  const cy = praying.center.y * height;
+  const clampedProgress = Math.min(1, Math.max(0, praying.progress));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, 27, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  if (clampedProgress > 0) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 27, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clampedProgress);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${Math.round(clampedProgress * 100)}%`, cx, cy);
+
+  ctx.fillStyle = 'rgba(224, 242, 254, 0.95)';
+  ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.fillText('Centralizando...', cx, cy + 42);
+  ctx.restore();
+}
+
+function drawPrayingConfirmPulse(
+  ctx: CanvasRenderingContext2D,
+  pulse: PrayingConfirmPulse | null,
+  width: number,
+  height: number,
+  nowMs: number,
+): void {
+  if (!pulse || nowMs >= pulse.expiresAtMs) {
+    return;
+  }
+
+  const duration = Math.max(1, pulse.expiresAtMs - pulse.startedAtMs);
+  const progress = Math.min(1, Math.max(0, (nowMs - pulse.startedAtMs) / duration));
+  const alpha = (1 - progress) * 0.9;
+  const cx = pulse.x * width;
+  const cy = pulse.y * height;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 28 + progress * 36, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(52, 211, 153, ${alpha.toFixed(3)})`;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  ctx.fillStyle = `rgba(167, 243, 208, ${alpha.toFixed(3)})`;
+  ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('Centralizado', cx, cy + 42);
+  ctx.restore();
+}
+
+function drawPinchPointMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, 16, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(x, y, 7, 0, Math.PI * 2);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#f8fafc';
+  ctx.stroke();
+}
+
+function drawDoublePinchFeedback(
+  ctx: CanvasRenderingContext2D,
+  doublePinch: DoublePinchGestureState,
+  pianoBox: PianoBox,
+  width: number,
+  height: number,
+): void {
+  if (!doublePinch.active) {
+    return;
+  }
+
+  const left = (pianoBox.cx - pianoBox.w / 2) * width;
+  const top = (pianoBox.cy - pianoBox.h / 2) * height;
+  const boxW = pianoBox.w * width;
+  const boxH = pianoBox.h * height;
+
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.92)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(left, top, boxW, boxH);
+  ctx.setLineDash([]);
+
+  const handleSize = 10;
+  const corners: ReadonlyArray<readonly [number, number]> = [
+    [left, top],
+    [left + boxW, top],
+    [left, top + boxH],
+    [left + boxW, top + boxH],
+  ];
+  for (const [cx, cy] of corners) {
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(cx - handleSize / 2, cy - handleSize / 2, handleSize, handleSize);
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx - handleSize / 2, cy - handleSize / 2, handleSize, handleSize);
+  }
+
+  if (doublePinch.leftPinch && doublePinch.rightPinch) {
+    const lx = doublePinch.leftPinch.x * width;
+    const ly = doublePinch.leftPinch.y * height;
+    const rx = doublePinch.rightPinch.x * width;
+    const ry = doublePinch.rightPinch.y * height;
+
+    ctx.beginPath();
+    ctx.setLineDash([6, 4]);
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(rx, ry);
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    drawPinchPointMarker(ctx, lx, ly);
+    drawPinchPointMarker(ctx, rx, ry);
+  }
+
+  ctx.restore();
+}
+
+function drawSpatialFeedbackLayer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  pianoBox: PianoBox,
+  spatialGesture: SpatialGestureVisualState | null,
+  prayingConfirmPulse: PrayingConfirmPulse | null,
+  nowMs: number,
+): void {
+  if (spatialGesture) {
+    drawDoublePinchFeedback(ctx, spatialGesture.doublePinch, pianoBox, width, height);
+    drawPrayingFeedback(ctx, spatialGesture.praying, width, height);
+  }
+  drawPrayingConfirmPulse(ctx, prayingConfirmPulse, width, height, nowMs);
+}
+
 export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameOptions): void {
   const {
     width,
@@ -187,10 +373,13 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     video,
     mirrorCamera,
     projection,
+    pianoBox,
     keys,
     fingers,
     activeKeyUntil,
     fingerPulseUntil,
+    spatialGesture,
+    prayingConfirmPulse,
     nowMs,
   } = options;
 
@@ -199,5 +388,14 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
 
   drawWebcamLayer(ctx, video, mirrorCamera, projection);
   drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, nowMs);
+  drawSpatialFeedbackLayer(
+    ctx,
+    width,
+    height,
+    pianoBox,
+    spatialGesture,
+    prayingConfirmPulse,
+    nowMs,
+  );
   drawFingerMarkersLayer(ctx, fingers, width, height, fingerPulseUntil, nowMs);
 }
