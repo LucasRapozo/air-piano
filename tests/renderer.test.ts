@@ -4,6 +4,7 @@ import {
   SpatialGestureDetector,
   FINGERTIP_LANDMARK_INDICES,
   TouchDetector,
+  computeOverheadTriggerZone,
   type FingerSnapshot,
   type HandLandmarksInput,
   type LandmarkPoint,
@@ -533,5 +534,113 @@ describe('camera orientation & cover coordinate mapping', () => {
     });
     expect(pulsingRender.radii).not.toContain(14);
     expect(pulsingRender.radii).toContain(18);
+  });
+
+  it('renders overhead trigger line, resting zone shade and ACTIVE finger dot only in overhead mode', () => {
+    const createTrackingCtx = () => {
+      const radii: number[] = [];
+      const texts: string[] = [];
+      const moves: Array<[number, number]> = [];
+      const lines: Array<[number, number]> = [];
+      const ctx = {
+        fillStyle: '',
+        strokeStyle: '',
+        globalAlpha: 1,
+        lineWidth: 1,
+        font: '',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        fillRect: vi.fn(),
+        strokeRect: vi.fn(),
+        fillText: vi.fn((text: string) => {
+          texts.push(text);
+        }),
+        beginPath: vi.fn(),
+        arc: vi.fn((_x: number, _y: number, radius: number) => {
+          radii.push(radius);
+        }),
+        fill: vi.fn(),
+        stroke: vi.fn(),
+        moveTo: vi.fn((x: number, y: number) => {
+          moves.push([x, y]);
+        }),
+        lineTo: vi.fn((x: number, y: number) => {
+          lines.push([x, y]);
+        }),
+        setLineDash: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        translate: vi.fn(),
+        scale: vi.fn(),
+        drawImage: vi.fn(),
+      } as unknown as CanvasRenderingContext2D;
+      return { ctx, radii, texts, moves, lines };
+    };
+
+    const keys = buildKeyboardLayout(DEFAULT_PIANO_BOX, {
+      baseOctave: 3,
+      numOctaves: 1,
+      invertKeys: false,
+    });
+    const projection = computeCoverProjection(1280, 720, 1280, 720);
+    const zone = computeOverheadTriggerZone(DEFAULT_PIANO_BOX, 0.35);
+
+    const activeFinger: FingerSnapshot = {
+      id: `hand-0-${FINGERTIP_LANDMARK_INDICES[1]}`,
+      handId: 'hand-0',
+      landmarkIndex: FINGERTIP_LANDMARK_INDICES[1],
+      x: 0.45,
+      y: 0.65,
+      vyRel: 0,
+      state: 'ACTIVE',
+      armed: false,
+      hoveredNote: 'C3',
+      triggeredThisFrame: false,
+    };
+
+    const frontalRender = createTrackingCtx();
+    renderFrame(frontalRender.ctx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      touchMode: 'frontal',
+      touchSensitivity: 0.35,
+      fingers: [],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+    expect(frontalRender.moves).toHaveLength(0);
+    expect(frontalRender.texts).not.toContain('ZONA DE DESCANSO');
+
+    const overheadRender = createTrackingCtx();
+    renderFrame(overheadRender.ctx, {
+      width: 1280,
+      height: 720,
+      video: null,
+      mirrorCamera: true,
+      projection,
+      pianoBox: DEFAULT_PIANO_BOX,
+      keys,
+      touchMode: 'overhead',
+      touchSensitivity: 0.35,
+      fingers: [activeFinger],
+      activeKeyUntil: new Map(),
+      fingerPulseUntil: new Map(),
+      spatialGesture: null,
+      nowMs: 100,
+    });
+
+    const expectedTriggerY = zone.triggerY * 720;
+    expect(overheadRender.moves).toEqual([[zone.left * 1280, expectedTriggerY]]);
+    expect(overheadRender.lines).toEqual([[zone.right * 1280, expectedTriggerY]]);
+    expect(overheadRender.texts).toContain('ZONA DE DESCANSO');
+    expect(overheadRender.radii).toContain(14);
+    expect(overheadRender.radii).toContain(6);
   });
 });

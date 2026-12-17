@@ -22,6 +22,9 @@ export interface PianoThemePalette {
   readonly fingerHover: string;
   readonly fingerPulse: string;
   readonly fingerPulseHalo: string;
+  readonly overheadTriggerLine: string;
+  readonly overheadRestingShade: string;
+  readonly overheadFingerActive: string;
   readonly accentHex: string;
   readonly accentRgba: string;
   readonly accentSoftRgba: string;
@@ -52,6 +55,9 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     fingerHover: '#7dd3fc',
     fingerPulse: '#38bdf8',
     fingerPulseHalo: 'rgba(56, 189, 248, 0.35)',
+    overheadTriggerLine: 'rgba(125, 211, 252, 0.85)',
+    overheadRestingShade: 'rgba(14, 165, 233, 0.12)',
+    overheadFingerActive: '#38bdf8',
     accentHex: '#38bdf8',
     accentRgba: 'rgba(56, 189, 248, 0.92)',
     accentSoftRgba: 'rgba(125, 211, 252, 0.85)',
@@ -80,6 +86,9 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     fingerHover: '#fcd34d',
     fingerPulse: '#f59e0b',
     fingerPulseHalo: 'rgba(245, 158, 11, 0.35)',
+    overheadTriggerLine: 'rgba(252, 211, 77, 0.85)',
+    overheadRestingShade: 'rgba(245, 158, 11, 0.12)',
+    overheadFingerActive: '#f59e0b',
     accentHex: '#f59e0b',
     accentRgba: 'rgba(245, 158, 11, 0.92)',
     accentSoftRgba: 'rgba(252, 211, 77, 0.85)',
@@ -108,6 +117,9 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     fingerHover: '#d8b4fe',
     fingerPulse: '#a855f7',
     fingerPulseHalo: 'rgba(168, 85, 247, 0.35)',
+    overheadTriggerLine: 'rgba(216, 180, 254, 0.85)',
+    overheadRestingShade: 'rgba(168, 85, 247, 0.12)',
+    overheadFingerActive: '#a855f7',
     accentHex: '#a855f7',
     accentRgba: 'rgba(168, 85, 247, 0.92)',
     accentSoftRgba: 'rgba(216, 180, 254, 0.85)',
@@ -136,6 +148,9 @@ export const PIANO_THEMES: Record<PianoThemeId, PianoThemePalette> = {
     fingerHover: '#6ee7b7',
     fingerPulse: '#10b981',
     fingerPulseHalo: 'rgba(16, 185, 129, 0.35)',
+    overheadTriggerLine: 'rgba(110, 231, 183, 0.85)',
+    overheadRestingShade: 'rgba(16, 185, 129, 0.12)',
+    overheadFingerActive: '#10b981',
     accentHex: '#10b981',
     accentRgba: 'rgba(16, 185, 129, 0.92)',
     accentSoftRgba: 'rgba(110, 231, 183, 0.85)',

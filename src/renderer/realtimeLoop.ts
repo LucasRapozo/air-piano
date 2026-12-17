@@ -885,6 +885,8 @@ export class AirPianoLoop {
       keys: this.cachedKeys,
       hands: this.lastProjectedHands,
       showHandSkeleton: config.showHandSkeleton,
+      touchMode: config.touchMode,
+      touchSensitivity: config.touchSensitivity,
       fingers: this.lastFingers,
       activeKeyUntil: this.activeKeyUntil,
       fingerPulseUntil: this.fingerPulseUntil,

@@ -1,4 +1,10 @@
-import type { DoublePinchGestureState, FingerSnapshot, HandLandmarksInput } from '@/core/gestures';
+import {
+  computeOverheadTriggerZone,
+  type DoublePinchGestureState,
+  type FingerSnapshot,
+  type HandLandmarksInput,
+  type TouchMode,
+} from '@/core/gestures';
 import { getKeyScaleRole, type KeyScaleRole, type ScaleChromaInfo } from '@/core/music';
 import type { PianoBox, PianoKey } from '@/core/piano';
 import { PIANO_THEMES, type PianoThemePalette } from './themes';
@@ -77,6 +83,8 @@ export interface RenderFrameOptions {
   keys: readonly PianoKey[];
   hands?: readonly HandLandmarksInput[];
   showHandSkeleton?: boolean;
+  touchMode?: TouchMode;
+  touchSensitivity?: number;
   fingers: readonly FingerSnapshot[];
   activeKeyUntil: ReadonlyMap<string, number>;
   fingerPulseUntil: ReadonlyMap<string, number>;
@@ -294,6 +302,40 @@ function drawKeyboardLayer(
   }
 }
 
+function drawOverheadTriggerZoneLayer(
+  ctx: CanvasRenderingContext2D,
+  pianoBox: PianoBox,
+  touchSensitivity: number,
+  width: number,
+  height: number,
+  theme: PianoThemePalette,
+): void {
+  const zone = computeOverheadTriggerZone(pianoBox, touchSensitivity);
+  const leftPx = zone.left * width;
+  const rightPx = zone.right * width;
+  const triggerYPx = zone.triggerY * height;
+  const bottomPx = zone.bottom * height;
+  const widthPx = zone.width * width;
+
+  ctx.save();
+  ctx.fillStyle = theme.overheadRestingShade;
+  ctx.fillRect(leftPx, triggerYPx, widthPx, Math.max(0, bottomPx - triggerYPx));
+
+  ctx.beginPath();
+  ctx.moveTo(leftPx, triggerYPx);
+  ctx.lineTo(rightPx, triggerYPx);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = theme.overheadTriggerLine;
+  ctx.stroke();
+
+  ctx.fillStyle = theme.accentSoftRgba;
+  ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillText('ZONA DE DESCANSO', rightPx - 8, triggerYPx + 4);
+  ctx.restore();
+}
+
 function drawHandSkeletonLayer(
   ctx: CanvasRenderingContext2D,
   hands: readonly HandLandmarksInput[],
@@ -349,11 +391,13 @@ function drawFingerMarkersLayer(
     const cy = finger.y * height;
     const isPulsing = finger.triggeredThisFrame || (fingerPulseUntil.get(finger.id) ?? 0) > nowMs;
     const isArmed = finger.armed && !isPulsing;
+    const isActiveOverhead = finger.state === 'ACTIVE';
     const isHoveringKey = finger.hoveredNote !== null;
 
     ctx.beginPath();
-    ctx.arc(cx, cy, isPulsing ? 18 : 11, 0, Math.PI * 2);
-    ctx.fillStyle = isPulsing ? theme.fingerPulseHalo : 'rgba(248, 250, 252, 0.16)';
+    ctx.arc(cx, cy, isPulsing ? 18 : isActiveOverhead ? 14 : 11, 0, Math.PI * 2);
+    ctx.fillStyle =
+      isPulsing || isActiveOverhead ? theme.fingerPulseHalo : 'rgba(248, 250, 252, 0.16)';
     ctx.fill();
 
     if (isArmed) {
@@ -365,9 +409,11 @@ function drawFingerMarkersLayer(
     }
 
     ctx.beginPath();
-    ctx.arc(cx, cy, isPulsing ? 7 : 5, 0, Math.PI * 2);
+    ctx.arc(cx, cy, isPulsing ? 7 : isActiveOverhead ? 6 : 5, 0, Math.PI * 2);
     if (isPulsing) {
       ctx.fillStyle = theme.fingerPulse;
+    } else if (isActiveOverhead) {
+      ctx.fillStyle = theme.overheadFingerActive;
     } else if (isHoveringKey) {
       ctx.fillStyle = theme.fingerHover;
     } else {
@@ -555,6 +601,8 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     keys,
     hands = [],
     showHandSkeleton = false,
+    touchMode = 'frontal',
+    touchSensitivity = 0.35,
     fingers,
     activeKeyUntil,
     fingerPulseUntil,
@@ -571,6 +619,9 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
 
   drawWebcamLayer(ctx, video, mirrorCamera, flipCameraVertical, projection);
   drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, scaleInfo, nowMs);
+  if (touchMode === 'overhead') {
+    drawOverheadTriggerZoneLayer(ctx, pianoBox, touchSensitivity, width, height, theme);
+  }
   drawSpatialFeedbackLayer(ctx, width, height, pianoBox, spatialGesture, theme);
   if (showHandSkeleton) {
     drawHandSkeletonLayer(ctx, hands, width, height, theme);
