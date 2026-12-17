@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_PIANO_BOX } from '@/core/piano';
 import {
   DEFAULT_PIANO_CONFIG,
   MAX_BASE_OCTAVE,
@@ -23,6 +24,7 @@ describe('usePianoStore', () => {
     expect(state.invertKeys).toBe(false);
     expect(state.mirrorCamera).toBe(true);
     expect(state.touchSensitivity).toBe(0.35);
+    expect(state.pianoBox).toEqual(DEFAULT_PIANO_BOX);
   });
 
   it('updates and clamps baseOctave within supported bounds', () => {
@@ -111,6 +113,40 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().touchSensitivity).toBe(MAX_TOUCH_SENSITIVITY);
   });
 
+  it('updates, clamps, and resets pianoBox independently of other settings', () => {
+    const { setBaseOctave, setPreset, setPianoBox, resetPianoBox } = usePianoStore.getState();
+
+    setBaseOctave(4);
+    setPreset('electric');
+
+    setPianoBox({ cx: 0.42, cy: 0.55, w: 0.6, h: 0.24 });
+    expect(usePianoStore.getState().pianoBox).toEqual({
+      cx: 0.42,
+      cy: 0.55,
+      w: 0.6,
+      h: 0.24,
+    });
+
+    // Out-of-bounds and non-finite inputs are clamped cleanly
+    setPianoBox({ cx: 0.99, cy: -0.2, w: 0.5, h: 0.3 });
+    expect(usePianoStore.getState().pianoBox).toEqual({
+      cx: 0.75,
+      cy: 0.15,
+      w: 0.5,
+      h: 0.3,
+    });
+
+    setPianoBox({ cx: Number.NaN, cy: 0.5, w: Number.POSITIVE_INFINITY, h: 0.2 });
+    const finiteBox = usePianoStore.getState().pianoBox;
+    expect(Number.isFinite(finiteBox.cx)).toBe(true);
+    expect(Number.isFinite(finiteBox.w)).toBe(true);
+
+    resetPianoBox();
+    expect(usePianoStore.getState().pianoBox).toEqual(DEFAULT_PIANO_BOX);
+    expect(usePianoStore.getState().baseOctave).toBe(4);
+    expect(usePianoStore.getState().preset).toBe('electric');
+  });
+
   it('restores default configuration via resetConfig', () => {
     const store = usePianoStore.getState();
     store.setBaseOctave(5);
@@ -120,6 +156,7 @@ describe('usePianoStore', () => {
     store.setInvertKeys(true);
     store.setMirrorCamera(false);
     store.setTouchSensitivity(0.8);
+    store.setPianoBox({ cx: 0.4, cy: 0.5, w: 0.5, h: 0.2 });
 
     store.resetConfig();
 
@@ -132,6 +169,7 @@ describe('usePianoStore', () => {
       invertKeys: resetState.invertKeys,
       mirrorCamera: resetState.mirrorCamera,
       touchSensitivity: resetState.touchSensitivity,
+      pianoBox: resetState.pianoBox,
     }).toEqual(DEFAULT_PIANO_CONFIG);
   });
 });

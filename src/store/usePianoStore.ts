@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_PIANO_BOX, clampPianoBox, type PianoBox } from '@/core/piano';
 
 export type PianoPreset = 'classic' | 'electric' | 'synth';
 
@@ -12,6 +13,7 @@ export interface PianoConfig {
   invertKeys: boolean;
   mirrorCamera: boolean;
   touchSensitivity: number;
+  pianoBox: PianoBox;
 }
 
 export interface PianoActions {
@@ -26,6 +28,8 @@ export interface PianoActions {
   setMirrorCamera: (mirrorCamera: boolean) => void;
   toggleMirrorCamera: () => void;
   setTouchSensitivity: (sensitivity: number) => void;
+  setPianoBox: (box: PianoBox) => void;
+  resetPianoBox: () => void;
   resetConfig: () => void;
 }
 
@@ -44,6 +48,7 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   invertKeys: false,
   mirrorCamera: true,
   touchSensitivity: 0.35,
+  pianoBox: { ...DEFAULT_PIANO_BOX },
 };
 
 function clampBaseOctave(octave: number, current: number): number {
@@ -78,5 +83,11 @@ export const usePianoStore = create<PianoStore>((set) => ({
     set((state) => ({
       touchSensitivity: clampTouchSensitivity(sensitivity, state.touchSensitivity),
     })),
-  resetConfig: () => set({ ...DEFAULT_PIANO_CONFIG }),
+  setPianoBox: (box) => set({ pianoBox: clampPianoBox(box) }),
+  resetPianoBox: () => set({ pianoBox: { ...DEFAULT_PIANO_BOX } }),
+  resetConfig: () =>
+    set({
+      ...DEFAULT_PIANO_CONFIG,
+      pianoBox: { ...DEFAULT_PIANO_BOX },
+    }),
 }));
