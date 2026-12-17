@@ -1,3 +1,16 @@
+export {
+  DEFAULT_MENU_COOLDOWN_MS,
+  DEFAULT_MENU_DWELL_MS,
+  DEFAULT_MENU_PINCH_MIN_HOVER_MS,
+  DEFAULT_MENU_PINCH_THRESHOLD_RATIO,
+  MenuGestureController,
+  type MenuBoundsRect,
+  type MenuGestureControllerOptions,
+  type MenuGestureCursor,
+  type MenuGestureResult,
+  type MenuGestureUpdateParams,
+  type MenuTargetRect,
+} from './menuGesture';
 export { OneEuroFilter, Point2DFilter, type OneEuroFilterOptions } from './smoothing';
 export {
   DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
