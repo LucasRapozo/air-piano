@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_AUDIO_BITS_PER_SECOND,
+  DEFAULT_RECORDER_TIMESLICE_MS,
+  DEFAULT_VIDEO_BITS_PER_SECOND,
   DEFAULT_VIDEO_CAPTURE_FPS,
   LocalMediaRecorder,
   buildRecordingFilename,
+  computeRecordingDimensions,
   selectSupportedMimeType,
   type MediaRecorderDataEventLike,
   type MediaRecorderLike,
@@ -65,14 +69,17 @@ function createMockRecorderEnv(supportedMimes: readonly string[]) {
     state: RecordingState = 'inactive';
     mimeType: string;
     readonly stream: MediaStreamLike;
+    readonly options: MediaRecorderOptionsLike | undefined;
     ondataavailable: ((event: MediaRecorderDataEventLike) => void) | null = null;
     onstop: (() => void) | null = null;
     onerror: ((event: unknown) => void) | null = null;
     startCalls: Array<number | undefined> = [];
     autoEmitStopOnStop = true;
+    finalChunkOnStop: string | null = null;
 
     constructor(stream: MediaStreamLike, options?: MediaRecorderOptionsLike) {
       this.stream = stream;
+      this.options = options;
       this.mimeType = options?.mimeType ?? '';
       createdRecorders.push(this);
     }
@@ -87,6 +94,9 @@ function createMockRecorderEnv(supportedMimes: readonly string[]) {
         return;
       }
       this.state = 'inactive';
+      if (this.finalChunkOnStop !== null) {
+        this.emitChunk(this.finalChunkOnStop);
+      }
       if (this.autoEmitStopOnStop) {
         this.onstop?.();
       }
@@ -114,14 +124,30 @@ function createMockRecorderEnv(supportedMimes: readonly string[]) {
 }
 
 describe('recorder MIME & filename helpers', () => {
-  it('selects supported MIME types in priority order for video and audio modes', () => {
+  it('selects supported MIME types in hardware-friendly priority order for video and audio modes', () => {
     expect(selectSupportedMimeType('video', () => true)).toBe(
       'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
     );
+    expect(
+      selectSupportedMimeType(
+        'video',
+        (mime) => mime === 'video/mp4' || mime === 'video/webm;codecs=h264,opus',
+      ),
+    ).toBe('video/mp4');
+    expect(
+      selectSupportedMimeType(
+        'video',
+        (mime) => mime === 'video/webm;codecs=h264,opus' || mime === 'video/webm;codecs=vp8,opus',
+      ),
+    ).toBe('video/webm;codecs=h264,opus');
     expect(selectSupportedMimeType('video', (mime) => mime === 'video/webm;codecs=vp8,opus')).toBe(
       'video/webm;codecs=vp8,opus',
     );
     expect(selectSupportedMimeType('video', (mime) => mime === 'video/webm')).toBe('video/webm');
+    // Heavy software VP9-only candidate is intentionally omitted
+    expect(
+      selectSupportedMimeType('video', (mime) => mime === 'video/webm;codecs=vp9,opus'),
+    ).toBeNull();
     expect(selectSupportedMimeType('video', () => false)).toBeNull();
 
     expect(selectSupportedMimeType('audio', () => true)).toBe('audio/webm;codecs=opus');
@@ -132,9 +158,24 @@ describe('recorder MIME & filename helpers', () => {
     expect(selectSupportedMimeType('audio', () => false)).toBeNull();
   });
 
+  it('caps recording dimensions to 1280x720 with even sizes and preserved aspect ratio', () => {
+    expect(computeRecordingDimensions(1920, 1080)).toEqual({ width: 1280, height: 720 });
+    expect(computeRecordingDimensions(2560, 1440)).toEqual({ width: 1280, height: 720 });
+    expect(computeRecordingDimensions(1000, 1000)).toEqual({ width: 720, height: 720 });
+    expect(computeRecordingDimensions(1000, 800)).toEqual({ width: 900, height: 720 });
+    expect(computeRecordingDimensions(801, 601)).toEqual({ width: 800, height: 600 });
+    expect(computeRecordingDimensions(640, 480)).toEqual({ width: 640, height: 480 });
+    expect(computeRecordingDimensions(0, 720)).toEqual({ width: 0, height: 0 });
+    expect(computeRecordingDimensions(1280, -10)).toEqual({ width: 0, height: 0 });
+    expect(computeRecordingDimensions(Number.NaN, 720)).toEqual({ width: 0, height: 0 });
+  });
+
   it('formats friendly timestamps and file extensions in buildRecordingFilename', () => {
     const fixedDate = new Date(2026, 11, 17, 9, 5, 3);
-    expect(buildRecordingFilename('video/webm;codecs=vp9,opus', fixedDate)).toBe(
+    expect(buildRecordingFilename('video/mp4;codecs=avc1.42E01E,mp4a.40.2', fixedDate)).toBe(
+      'air-piano-20261217-090503.mp4',
+    );
+    expect(buildRecordingFilename('video/webm;codecs=vp8,opus', fixedDate)).toBe(
       'air-piano-20261217-090503.webm',
     );
     expect(buildRecordingFilename('audio/ogg;codecs=opus', fixedDate)).toBe(
@@ -180,10 +221,19 @@ describe('LocalMediaRecorder', () => {
     const activeMock = createdRecorders[0];
     expect(activeMock).toBeDefined();
     expect(activeMock?.stream.getTracks?.()).toHaveLength(2);
+    expect(activeMock?.startCalls).toEqual([DEFAULT_RECORDER_TIMESLICE_MS]);
+    expect(DEFAULT_RECORDER_TIMESLICE_MS).toBe(1000);
+    expect(activeMock?.options).toEqual({
+      mimeType: 'video/webm;codecs=vp8,opus',
+      videoBitsPerSecond: DEFAULT_VIDEO_BITS_PER_SECOND,
+      audioBitsPerSecond: DEFAULT_AUDIO_BITS_PER_SECOND,
+    });
     expect(audioTrack.clone).toHaveBeenCalledTimes(1);
 
     activeMock?.emitChunk('video-chunk-1');
-    activeMock?.emitChunk('video-chunk-2');
+    if (activeMock) {
+      activeMock.finalChunkOnStop = 'video-final-chunk-on-stop';
+    }
 
     nowMs = 4250;
     const result = await recorder.stop();
@@ -192,13 +242,45 @@ describe('LocalMediaRecorder', () => {
     expect(result.filename).toBe('air-piano-20261217-142208.webm');
     expect(result.durationMs).toBe(3250);
     expect(result.blob).toBeInstanceOf(Blob);
-    expect(result.blob.size).toBeGreaterThan(0);
+    expect(await result.blob.text()).toBe('video-chunk-1video-final-chunk-on-stop');
 
     expect(recorder.isRecording()).toBe(false);
     expect(recorder.getActiveMimeType()).toBeNull();
     expect(videoTrack.stop).toHaveBeenCalledTimes(1);
     expect(audioTrack.clonedChildren[0]?.stop).toHaveBeenCalledTimes(1);
     expect(audioTrack.stop).not.toHaveBeenCalled();
+  });
+
+  it('produces .mp4 filename when H.264/MP4 MIME is selected and applies audio bitrate in audio mode', async () => {
+    const { MockMediaRecorder, MockStreamCtor, createdRecorders } = createMockRecorderEnv([
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/webm;codecs=vp8,opus',
+    ]);
+
+    const fixedDate = new Date(2026, 11, 17, 16, 10, 5);
+    const recorder = new LocalMediaRecorder({
+      mediaRecorderCtor: MockMediaRecorder,
+      mediaStreamCtor: MockStreamCtor,
+      createDate: () => fixedDate,
+    });
+
+    const videoTrack = createMockTrack('video');
+    const canvasSource: RecordingCanvasSource = {
+      captureStream: () => new MockMediaStream([videoTrack]),
+    };
+
+    recorder.start({ mode: 'video', canvas: canvasSource, audioStream: null });
+    const mp4Rec = createdRecorders[0];
+    expect(mp4Rec?.options).toEqual({
+      mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      videoBitsPerSecond: 2_500_000,
+      audioBitsPerSecond: 128_000,
+    });
+    mp4Rec?.emitChunk('mp4-moof-mdat');
+
+    const mp4Result = await recorder.stop();
+    expect(mp4Result.mimeType).toBe('video/mp4;codecs=avc1.42E01E,mp4a.40.2');
+    expect(mp4Result.filename).toBe('air-piano-20261217-161005.mp4');
   });
 
   it('records audio-only mode with ogg fallback and produces a downloadable blob', async () => {
@@ -224,6 +306,11 @@ describe('LocalMediaRecorder', () => {
 
     const activeMock = createdRecorders[0];
     expect(activeMock?.stream.getTracks?.()).toHaveLength(1);
+    expect(activeMock?.startCalls).toEqual([DEFAULT_RECORDER_TIMESLICE_MS]);
+    expect(activeMock?.options).toEqual({
+      mimeType: 'audio/ogg;codecs=opus',
+      audioBitsPerSecond: DEFAULT_AUDIO_BITS_PER_SECOND,
+    });
     activeMock?.emitChunk('opus-audio-frame');
 
     nowMs = 2000;
