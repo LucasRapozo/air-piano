@@ -1,11 +1,11 @@
+import { formatRecordingFilename, type RecordingFileExtension } from './webCodecsUtils';
+
 export type RecordingMode = 'video' | 'audio';
 
 export const DEFAULT_VIDEO_CAPTURE_FPS = 24;
 export const DEFAULT_RECORDER_TIMESLICE_MS = 1000;
 export const DEFAULT_VIDEO_BITS_PER_SECOND = 2_500_000;
 export const DEFAULT_AUDIO_BITS_PER_SECOND = 128_000;
-export const DEFAULT_MAX_RECORDING_WIDTH = 1280;
-export const DEFAULT_MAX_RECORDING_HEIGHT = 720;
 
 export const VIDEO_MIME_CANDIDATES = [
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -20,45 +20,6 @@ export const AUDIO_MIME_CANDIDATES = [
   'audio/webm',
   'audio/ogg;codecs=opus',
 ] as const;
-
-export interface RecordingDimensions {
-  width: number;
-  height: number;
-}
-
-function toEvenRecordingDimension(value: number): number {
-  if (value >= 2) {
-    return Math.floor((value + 1e-9) / 2) * 2;
-  }
-  return Math.max(1, Math.round(value));
-}
-
-export function computeRecordingDimensions(
-  sourceWidth: number,
-  sourceHeight: number,
-  maxWidth: number = DEFAULT_MAX_RECORDING_WIDTH,
-  maxHeight: number = DEFAULT_MAX_RECORDING_HEIGHT,
-): RecordingDimensions {
-  if (
-    !Number.isFinite(sourceWidth) ||
-    !Number.isFinite(sourceHeight) ||
-    sourceWidth <= 0 ||
-    sourceHeight <= 0
-  ) {
-    return { width: 0, height: 0 };
-  }
-
-  const safeMaxW =
-    Number.isFinite(maxWidth) && maxWidth >= 2 ? maxWidth : DEFAULT_MAX_RECORDING_WIDTH;
-  const safeMaxH =
-    Number.isFinite(maxHeight) && maxHeight >= 2 ? maxHeight : DEFAULT_MAX_RECORDING_HEIGHT;
-
-  const scale = Math.min(1, safeMaxW / sourceWidth, safeMaxH / sourceHeight);
-  return {
-    width: toEvenRecordingDimension(sourceWidth * scale),
-    height: toEvenRecordingDimension(sourceHeight * scale),
-  };
-}
 
 export interface MediaTrackLike {
   stop?: () => void;
@@ -126,11 +87,7 @@ export interface LocalMediaRecorderOptions {
   createDate?: () => Date;
 }
 
-function padTwo(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-function getFileExtensionForMime(mimeType: string): string {
+function getFileExtensionForMime(mimeType: string): RecordingFileExtension {
   const lower = mimeType.toLowerCase();
   if (lower.includes('ogg')) {
     return 'ogg';
@@ -164,14 +121,7 @@ export function selectSupportedMimeType(
 }
 
 export function buildRecordingFilename(mimeType: string, date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = padTwo(date.getMonth() + 1);
-  const day = padTwo(date.getDate());
-  const hours = padTwo(date.getHours());
-  const minutes = padTwo(date.getMinutes());
-  const seconds = padTwo(date.getSeconds());
-  const ext = getFileExtensionForMime(mimeType);
-  return `air-piano-${year}${month}${day}-${hours}${minutes}${seconds}.${ext}`;
+  return formatRecordingFilename(getFileExtensionForMime(mimeType), date);
 }
 
 function resolveDefaultRecorderCtor(): MediaRecorderConstructorLike | null {

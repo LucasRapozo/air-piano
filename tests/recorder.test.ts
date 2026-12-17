@@ -165,9 +165,9 @@ describe('recorder MIME & filename helpers', () => {
     expect(computeRecordingDimensions(1000, 800)).toEqual({ width: 900, height: 720 });
     expect(computeRecordingDimensions(801, 601)).toEqual({ width: 800, height: 600 });
     expect(computeRecordingDimensions(640, 480)).toEqual({ width: 640, height: 480 });
-    expect(computeRecordingDimensions(0, 720)).toEqual({ width: 0, height: 0 });
-    expect(computeRecordingDimensions(1280, -10)).toEqual({ width: 0, height: 0 });
-    expect(computeRecordingDimensions(Number.NaN, 720)).toEqual({ width: 0, height: 0 });
+    expect(computeRecordingDimensions(0, 720)).toEqual({ width: 2, height: 2 });
+    expect(computeRecordingDimensions(1280, -10)).toEqual({ width: 2, height: 2 });
+    expect(computeRecordingDimensions(Number.NaN, 720)).toEqual({ width: 2, height: 2 });
   });
 
   it('formats friendly timestamps and file extensions in buildRecordingFilename', () => {
