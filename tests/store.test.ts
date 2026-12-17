@@ -31,6 +31,9 @@ describe('usePianoStore', () => {
     expect(state.theme).toBe('ocean');
     expect(state.samplerStatus).toBe('idle');
     expect(state.menuGestureEnabled).toBe(true);
+    expect(state.scaleRoot).toBe('C');
+    expect(state.scaleType).toBe('off');
+    expect(state.detectedChord).toEqual({ symbol: null, notes: [] });
     expect(state.pianoBox).toEqual(DEFAULT_PIANO_BOX);
   });
 
@@ -190,6 +193,24 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().preset).toBe('electric');
   });
 
+  it('updates scaleRoot, scaleType, and detectedChord with defensive note array copying', () => {
+    const { setScaleRoot, setScaleType, setDetectedChord } = usePianoStore.getState();
+
+    setScaleRoot('F#');
+    setScaleType('minor pentatonic');
+    expect(usePianoStore.getState().scaleRoot).toBe('F#');
+    expect(usePianoStore.getState().scaleType).toBe('minor pentatonic');
+
+    const sourceNotes = ['A3', 'C4', 'E4'];
+    setDetectedChord({ symbol: 'Am', notes: sourceNotes });
+    sourceNotes.push('G4');
+
+    expect(usePianoStore.getState().detectedChord).toEqual({
+      symbol: 'Am',
+      notes: ['A3', 'C4', 'E4'],
+    });
+  });
+
   it('restores default configuration via resetConfig', () => {
     const store = usePianoStore.getState();
     store.setBaseOctave(5);
@@ -203,6 +224,9 @@ describe('usePianoStore', () => {
     store.setTheme('emerald');
     store.setSamplerStatus('fallback');
     store.setMenuGestureEnabled(false);
+    store.setScaleRoot('G');
+    store.setScaleType('blues');
+    store.setDetectedChord({ symbol: 'G7', notes: ['G3', 'B3', 'D4', 'F4'] });
     store.setPianoBox({ cx: 0.4, cy: 0.5, w: 0.5, h: 0.2 });
 
     store.resetConfig();
@@ -220,6 +244,9 @@ describe('usePianoStore', () => {
       theme: resetState.theme,
       samplerStatus: resetState.samplerStatus,
       menuGestureEnabled: resetState.menuGestureEnabled,
+      scaleRoot: resetState.scaleRoot,
+      scaleType: resetState.scaleType,
+      detectedChord: resetState.detectedChord,
       pianoBox: resetState.pianoBox,
     }).toEqual(DEFAULT_PIANO_CONFIG);
   });

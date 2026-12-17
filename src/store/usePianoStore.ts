@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { DetectedChord, ScaleRoot, ScaleType } from '@/core/music';
 import { DEFAULT_PIANO_BOX, clampPianoBox, type PianoBox } from '@/core/piano';
 
 export type PianoPreset = 'classic' | 'electric' | 'synth';
@@ -21,6 +22,9 @@ export interface PianoConfig {
   theme: PianoThemeId;
   samplerStatus: SamplerStatus;
   menuGestureEnabled: boolean;
+  scaleRoot: ScaleRoot;
+  scaleType: ScaleType;
+  detectedChord: DetectedChord;
   pianoBox: PianoBox;
 }
 
@@ -41,6 +45,9 @@ export interface PianoActions {
   setSamplerStatus: (status: SamplerStatus) => void;
   setMenuGestureEnabled: (enabled: boolean) => void;
   toggleMenuGestureEnabled: () => void;
+  setScaleRoot: (scaleRoot: ScaleRoot) => void;
+  setScaleType: (scaleType: ScaleType) => void;
+  setDetectedChord: (chord: DetectedChord) => void;
   setPianoBox: (box: PianoBox) => void;
   resetPianoBox: () => void;
   resetConfig: () => void;
@@ -67,6 +74,9 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   theme: 'ocean',
   samplerStatus: 'idle',
   menuGestureEnabled: true,
+  scaleRoot: 'C',
+  scaleType: 'off',
+  detectedChord: { symbol: null, notes: [] },
   pianoBox: { ...DEFAULT_PIANO_BOX },
 };
 
@@ -123,11 +133,21 @@ export const usePianoStore = create<PianoStore>((set) => ({
   setMenuGestureEnabled: (menuGestureEnabled) => set({ menuGestureEnabled }),
   toggleMenuGestureEnabled: () =>
     set((state) => ({ menuGestureEnabled: !state.menuGestureEnabled })),
+  setScaleRoot: (scaleRoot) => set({ scaleRoot }),
+  setScaleType: (scaleType) => set({ scaleType }),
+  setDetectedChord: (chord) =>
+    set({
+      detectedChord: {
+        symbol: chord.symbol,
+        notes: [...chord.notes],
+      },
+    }),
   setPianoBox: (box) => set({ pianoBox: clampPianoBox(box) }),
   resetPianoBox: () => set({ pianoBox: { ...DEFAULT_PIANO_BOX } }),
   resetConfig: () =>
     set({
       ...DEFAULT_PIANO_CONFIG,
+      detectedChord: { symbol: null, notes: [] },
       pianoBox: { ...DEFAULT_PIANO_BOX },
     }),
 }));
