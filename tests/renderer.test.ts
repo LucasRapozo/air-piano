@@ -13,11 +13,13 @@ import {
 import { DEFAULT_PIANO_BOX, buildKeyboardLayout } from '@/core/piano';
 import {
   HAND_SKELETON_CONNECTIONS,
+  RECORDING_VIDEO_INFERENCE_MIN_INTERVAL_MS,
   computeCoverProjection,
   normalizeCameraPoint,
   projectLandmarkToCanvasNormalized,
   projectNormalizedToViewport,
   renderFrame,
+  shouldRunHandInference,
 } from '@/renderer';
 
 function transformHandLandmarks(
@@ -642,5 +644,22 @@ describe('camera orientation & cover coordinate mapping', () => {
     expect(overheadRender.texts).toContain('ZONA DE DESCANSO');
     expect(overheadRender.radii).toContain(14);
     expect(overheadRender.radii).toContain(6);
+  });
+
+  it('caps hand inference cadence during video recording while keeping non-recording uncapped', () => {
+    expect(RECORDING_VIDEO_INFERENCE_MIN_INTERVAL_MS).toBe(50);
+
+    // Not recording video: always allow inference regardless of interval.
+    expect(shouldRunHandInference(false, 10, 0)).toBe(true);
+    expect(shouldRunHandInference(false, 16, 0)).toBe(true);
+
+    // First inference during recording always runs.
+    expect(shouldRunHandInference(true, 100, Number.NEGATIVE_INFINITY)).toBe(true);
+
+    // Subsequent frames within 50 ms are skipped (~20 Hz cap), then allowed at >= 50 ms.
+    expect(shouldRunHandInference(true, 116, 100)).toBe(false);
+    expect(shouldRunHandInference(true, 149, 100)).toBe(false);
+    expect(shouldRunHandInference(true, 150, 100)).toBe(true);
+    expect(shouldRunHandInference(true, 175, 100)).toBe(true);
   });
 });

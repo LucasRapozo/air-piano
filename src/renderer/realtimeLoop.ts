@@ -40,6 +40,24 @@ const MENU_CONFIRM_PULSE_MS = 350;
 const MENU_GEOMETRY_CACHE_TTL_MS = 250;
 const FPS_EMA_ALPHA = 0.15;
 const FPS_REPORT_INTERVAL_MS = 1000;
+export const RECORDING_VIDEO_INFERENCE_MIN_INTERVAL_MS = 50;
+
+export function shouldRunHandInference(
+  isVideoRecording: boolean,
+  nowMs: number,
+  lastInferenceMs: number,
+  minIntervalMs = RECORDING_VIDEO_INFERENCE_MIN_INTERVAL_MS,
+): boolean {
+  if (!isVideoRecording) {
+    return true;
+  }
+
+  if (!Number.isFinite(lastInferenceMs)) {
+    return true;
+  }
+
+  return nowMs - lastInferenceMs >= minIntervalMs;
+}
 
 export interface AirPianoLoopDeps {
   handTracker?: HandTracker;
@@ -174,6 +192,8 @@ export class AirPianoLoop {
   private cursorCanvas: HTMLCanvasElement | null = null;
   private cursorCtx: CanvasRenderingContext2D | null = null;
   private startingRecording = false;
+  private activeRecordingMode: RecordingMode | null = null;
+  private lastInferenceMs = Number.NEGATIVE_INFINITY;
   private rafId: number | null = null;
   private running = false;
   private lifecycleToken = 0;
@@ -342,6 +362,7 @@ export class AirPianoLoop {
     const targetMode = mode ?? store.recordingMode;
     const startToken = this.lifecycleToken;
     this.startingRecording = true;
+    this.activeRecordingMode = targetMode;
 
     try {
       await this.recordingController.start({
@@ -354,10 +375,14 @@ export class AirPianoLoop {
 
       if (!this.running || startToken !== this.lifecycleToken) {
         this.recordingController.dispose();
+        this.activeRecordingMode = null;
         return;
       }
 
       usePianoStore.getState().setRecordingState(true, Date.now());
+    } catch (error) {
+      this.activeRecordingMode = null;
+      throw error;
     } finally {
       this.startingRecording = false;
     }
@@ -365,6 +390,7 @@ export class AirPianoLoop {
 
   async stopRecording(): Promise<RecordingResult | null> {
     if (!this.recordingController.isRecording()) {
+      this.activeRecordingMode = null;
       usePianoStore.getState().setRecordingState(false, null);
       return null;
     }
@@ -372,6 +398,7 @@ export class AirPianoLoop {
     try {
       return await this.recordingController.stop();
     } finally {
+      this.activeRecordingMode = null;
       usePianoStore.getState().setRecordingState(false, null);
     }
   }
@@ -401,6 +428,8 @@ export class AirPianoLoop {
     }
 
     this.startingRecording = false;
+    this.activeRecordingMode = null;
+    this.lastInferenceMs = Number.NEGATIVE_INFINITY;
     this.recordingController.dispose();
     this.unsubscribeMidiOutputs?.();
     this.unsubscribeMidiOutputs = null;
@@ -663,8 +692,12 @@ export class AirPianoLoop {
       cssHeight,
     );
 
-    const detectedHands = this.handTracker.detect(nowMs);
+    const isVideoRecording =
+      this.activeRecordingMode === 'video' && this.recordingController.isRecording();
+    const runInference = shouldRunHandInference(isVideoRecording, nowMs, this.lastInferenceMs);
+    const detectedHands = runInference ? this.handTracker.detect(nowMs) : null;
     if (detectedHands !== null) {
+      this.lastInferenceMs = nowMs;
       const projectedHands: HandLandmarksInput[] = detectedHands.map((hand) => ({
         id: hand.id,
         landmarks: hand.landmarks.map((point) => {
