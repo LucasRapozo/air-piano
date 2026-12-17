@@ -367,6 +367,7 @@ describe('camera orientation & cover coordinate mapping', () => {
       y: 0.4,
       vyRel: 0,
       state: 'IDLE',
+      armed: false,
       hoveredNote: null,
       triggeredThisFrame: false,
     };

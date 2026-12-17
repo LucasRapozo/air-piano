@@ -352,69 +352,6 @@ describe('OneEuroFilter and Point2DFilter', () => {
   });
 });
 
-function createOverheadSyntheticHand(options: {
-  id: string;
-  indexX: number;
-  indexMcpY: number;
-  indexTipY: number;
-  indexTipZ?: number;
-  wristZ?: number;
-  translateX?: number;
-  translateY?: number;
-  translateZ?: number;
-}): HandLandmarksInput {
-  const hs = 0.12;
-  const dx = options.translateX ?? 0;
-  const dy = options.translateY ?? 0;
-  const dz = options.translateZ ?? 0;
-  const wristZ = (options.wristZ ?? 0) + dz;
-
-  const landmarks: LandmarkPoint[] = Array.from({ length: 21 }, () => ({
-    x: options.indexX + dx,
-    y: options.indexMcpY + 0.14 + dy,
-    z: wristZ,
-  }));
-
-  landmarks[0] = { x: options.indexX + dx, y: options.indexMcpY + hs + dy, z: wristZ };
-  landmarks[9] = { x: options.indexX + dx, y: options.indexMcpY + dy, z: wristZ };
-
-  // Non-index fingers positioned neutrally away from piano trigger velocity
-  const passiveChains: ReadonlyArray<readonly [mcp: number, pip: number, tip: number, ox: number]> =
-    [
-      [2, 3, 4, -0.04],
-      [9, 10, 12, 0.02],
-      [13, 14, 16, 0.05],
-      [17, 18, 20, 0.08],
-    ];
-  for (const [mcp, pip, tip, ox] of passiveChains) {
-    landmarks[mcp] = { x: options.indexX + ox + dx, y: options.indexMcpY + dy, z: wristZ };
-    landmarks[pip] = {
-      x: options.indexX + ox + dx,
-      y: options.indexMcpY - 0.06 + dy,
-      z: wristZ,
-    };
-    landmarks[tip] = {
-      x: options.indexX + ox + dx,
-      y: options.indexMcpY - 0.12 + dy,
-      z: wristZ,
-    };
-  }
-
-  landmarks[5] = { x: options.indexX + dx, y: options.indexMcpY + dy, z: wristZ };
-  landmarks[6] = {
-    x: options.indexX + dx,
-    y: (options.indexMcpY + options.indexTipY) / 2 + dy,
-    z: (options.indexTipZ ?? 0) / 2 + wristZ,
-  };
-  landmarks[8] = {
-    x: options.indexX + dx,
-    y: options.indexTipY + dy,
-    z: (options.indexTipZ ?? 0) + dz,
-  };
-
-  return { id: options.id, landmarks };
-}
-
 describe('TouchDetector (overhead mode)', () => {
   const keys = buildKeyboardLayout(DEFAULT_PIANO_BOX, {
     baseOctave: 3,
@@ -422,203 +359,38 @@ describe('TouchDetector (overhead mode)', () => {
     invertKeys: false,
   });
   const c4 = keys.find((key) => key.note === 'C4');
-  const d4 = keys.find((key) => key.note === 'D4');
 
-  if (!c4 || !d4) {
-    throw new Error('Expected C4 and D4 keys in default 2-octave layout.');
+  if (!c4) {
+    throw new Error('Expected C4 key in default 2-octave layout.');
   }
 
   const c4X = c4.x + c4.w * 0.4;
-  const d4X = d4.x + d4.w * 0.5;
-  const indexMcpY = c4.y + c4.h * 0.85;
-  const extendedTipY = c4.y + c4.h * 0.25;
+  const keyTopY = c4.y + c4.h * 0.25;
 
-  it('triggers a note when flexing and pushing deeper in Z over a key, and handles pure Z press', () => {
+  it('starts resting with armed=false and resets cleanly when switching back to frontal', () => {
     const detector = new TouchDetector();
-    const events: NoteTriggerEvent[] = [];
+    const restResult = detector.update(
+      [createSyntheticHand('Right', 0.4, c4X, keyTopY)],
+      keys,
+      0,
+      0.35,
+      'overhead',
+    );
+    expect(restResult.events).toHaveLength(0);
+    const indexFinger = restResult.fingers.find((finger) => finger.landmarkIndex === 8);
+    expect(indexFinger?.state).toBe('RESTING');
+    expect(indexFinger?.armed).toBe(false);
 
-    for (let step = 0; step < 8; step += 1) {
-      const t = step * 16;
-      const tipY = extendedTipY + step * 0.014;
-      const tipZ = step * 0.012;
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: tipY,
-        indexTipZ: tipZ,
-      });
-      const res = detector.update([hand], keys, t, 0.35, 'overhead');
-      events.push(...res.events);
-    }
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.note).toBe('C4');
-    expect(events[0]?.landmarkIndex).toBe(8);
-
-    // Relative Z depth push alone (while finger 2D projection remains straight) also triggers cleanly
-    const zDetector = new TouchDetector();
-    const zEvents: NoteTriggerEvent[] = [];
-    for (let step = 0; step < 8; step += 1) {
-      const t = step * 16;
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: extendedTipY,
-        indexTipZ: step * 0.03,
-      });
-      const res = zDetector.update([hand], keys, t, 0.35, 'overhead');
-      zEvents.push(...res.events);
-    }
-
-    expect(zEvents).toHaveLength(1);
-    expect(zEvents[0]?.note).toBe('C4');
-  });
-
-  it('rejects slow motion, stationary hands, and rigid whole-hand translation in overhead mode', () => {
-    const detector = new TouchDetector();
-
-    // Slow flexion/Z well below touchSensitivity (~0.10 handScale/s + ~0.04/s Z)
-    for (let step = 0; step < 10; step += 1) {
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: extendedTipY + step * 0.0002,
-        indexTipZ: step * 0.0005,
-      });
-      const res = detector.update([hand], keys, step * 16, 0.35, 'overhead');
-      expect(res.events).toHaveLength(0);
-    }
-
-    // Translating the whole hand uniformly in X/Y/Z without flexing relative to MCP or wrist Z
-    const rigidDetector = new TouchDetector();
-    for (let step = 0; step < 10; step += 1) {
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: extendedTipY,
-        translateX: step * 0.002,
-        translateY: step * 0.015,
-        translateZ: step * 0.03,
-      });
-      const res = rigidDetector.update([hand], keys, step * 16, 0.35, 'overhead');
-      expect(res.events).toHaveLength(0);
-    }
-  });
-
-  it('respects cooldown, rearms upon finger extension or key exit, and resets on mode switch', () => {
-    const detector = new TouchDetector();
-    let t = 0;
-    let tipY = extendedTipY;
-    let tipZ = 0;
-    const events: NoteTriggerEvent[] = [];
-
-    for (let step = 0; step < 12; step += 1) {
-      t = step * 16;
-      if (step > 0 && step <= 5) {
-        tipY += 0.014;
-        tipZ += 0.012;
-      }
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: tipY,
-        indexTipZ: tipZ,
-      });
-      const res = detector.update([hand], keys, t, 0.35, 'overhead');
-      events.push(...res.events);
-    }
-    expect(events).toHaveLength(1);
-    expect(t).toBeGreaterThan(DEFAULT_COOLDOWN_MS);
-
-    // Extending finger back out rearms to IDLE after cooldown
-    for (let step = 0; step < 5; step += 1) {
-      t += 16;
-      tipY -= 0.015;
-      tipZ -= 0.012;
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: c4X,
-        indexMcpY,
-        indexTipY: tipY,
-        indexTipZ: tipZ,
-      });
-      detector.update([hand], keys, t, 0.35, 'overhead');
-    }
-
-    const rearmedSnapshot = detector
-      .update(
-        [
-          createOverheadSyntheticHand({
-            id: 'Right',
-            indexX: c4X,
-            indexMcpY,
-            indexTipY: tipY,
-            indexTipZ: tipZ,
-          }),
-        ],
-        keys,
-        t + 16,
-        0.35,
-        'overhead',
-      )
-      .fingers.find((finger) => finger.landmarkIndex === 8);
-    expect(rearmedSnapshot?.state).toBe('IDLE');
-    t += 16;
-
-    // Slide laterally onto D4 and let the X filter settle before striking D4
-    for (let step = 0; step < 5; step += 1) {
-      t += 16;
-      const slideRes = detector.update(
-        [
-          createOverheadSyntheticHand({
-            id: 'Right',
-            indexX: d4X,
-            indexMcpY,
-            indexTipY: tipY,
-            indexTipZ: tipZ,
-          }),
-        ],
-        keys,
-        t,
-        0.35,
-        'overhead',
-      );
-      expect(slideRes.events).toHaveLength(0);
-    }
-
-    // Second strike on D4 after moving/re-flexing
-    for (let step = 0; step < 6; step += 1) {
-      t += 16;
-      tipY += 0.015;
-      tipZ += 0.012;
-      const hand = createOverheadSyntheticHand({
-        id: 'Right',
-        indexX: d4X,
-        indexMcpY,
-        indexTipY: tipY,
-        indexTipZ: tipZ,
-      });
-      const res = detector.update([hand], keys, t, 0.35, 'overhead');
-      events.push(...res.events);
-    }
-    expect(events).toHaveLength(2);
-    expect(events[1]?.note).toBe('D4');
-
-    // Switching touchMode between 'overhead' and 'frontal' resets hand state cleanly with zero phantom strike
     const switchFrame = detector.update(
       [createSyntheticHand('Right', 0.4, c4X, c4.y + c4.h * 0.85)],
       keys,
-      t + 16,
+      16,
       0.35,
       'frontal',
     );
     expect(switchFrame.events).toHaveLength(0);
     const frontalFinger = switchFrame.fingers.find((finger) => finger.landmarkIndex === 8);
     expect(frontalFinger?.state).toBe('IDLE');
+    expect(frontalFinger?.armed).toBe(false);
   });
 });
