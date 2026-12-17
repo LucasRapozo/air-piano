@@ -1,4 +1,8 @@
-import type { DoublePinchGestureState, FingerSnapshot, PrayingGestureState } from '@/core/gestures';
+import type {
+  DoublePinchGestureState,
+  FingerSnapshot,
+  OpenPalmGestureState,
+} from '@/core/gestures';
 import { getKeyScaleRole, type KeyScaleRole, type ScaleChromaInfo } from '@/core/music';
 import type { PianoBox, PianoKey } from '@/core/piano';
 import { PIANO_THEMES, type PianoThemePalette } from './themes';
@@ -12,7 +16,7 @@ export interface VideoProjection {
   canvasH: number;
 }
 
-export interface PrayingConfirmPulse {
+export interface AnchorConfirmPulse {
   x: number;
   y: number;
   startedAtMs: number;
@@ -20,7 +24,7 @@ export interface PrayingConfirmPulse {
 }
 
 export interface SpatialGestureVisualState {
-  praying: PrayingGestureState;
+  openPalm: OpenPalmGestureState;
   doublePinch: DoublePinchGestureState;
 }
 
@@ -50,7 +54,7 @@ export interface RenderFrameOptions {
   activeKeyUntil: ReadonlyMap<string, number>;
   fingerPulseUntil: ReadonlyMap<string, number>;
   spatialGesture: SpatialGestureVisualState | null;
-  prayingConfirmPulse: PrayingConfirmPulse | null;
+  anchorConfirmPulse: AnchorConfirmPulse | null;
   menuCursor?: MenuCursorVisualState | null;
   menuConfirmPulse?: MenuConfirmPulse | null;
   scaleInfo?: ScaleChromaInfo;
@@ -271,20 +275,20 @@ function drawFingerMarkersLayer(
   }
 }
 
-function drawPrayingFeedback(
+function drawOpenPalmFeedback(
   ctx: CanvasRenderingContext2D,
-  praying: PrayingGestureState,
+  openPalm: OpenPalmGestureState,
   width: number,
   height: number,
   theme: PianoThemePalette,
 ): void {
-  if (!praying.active || !praying.center) {
+  if (!openPalm.active || !openPalm.center) {
     return;
   }
 
-  const cx = praying.center.x * width;
-  const cy = praying.center.y * height;
-  const clampedProgress = Math.min(1, Math.max(0, praying.progress));
+  const cx = openPalm.center.x * width;
+  const cy = openPalm.center.y * height;
+  const clampedProgress = Math.min(1, Math.max(0, openPalm.progress));
 
   ctx.save();
   ctx.beginPath();
@@ -320,9 +324,9 @@ function drawPrayingFeedback(
   ctx.restore();
 }
 
-function drawPrayingConfirmPulse(
+function drawAnchorConfirmPulse(
   ctx: CanvasRenderingContext2D,
-  pulse: PrayingConfirmPulse | null,
+  pulse: AnchorConfirmPulse | null,
   width: number,
   height: number,
   theme: PianoThemePalette,
@@ -440,15 +444,15 @@ function drawSpatialFeedbackLayer(
   height: number,
   pianoBox: PianoBox,
   spatialGesture: SpatialGestureVisualState | null,
-  prayingConfirmPulse: PrayingConfirmPulse | null,
+  anchorConfirmPulse: AnchorConfirmPulse | null,
   theme: PianoThemePalette,
   nowMs: number,
 ): void {
   if (spatialGesture) {
     drawDoublePinchFeedback(ctx, spatialGesture.doublePinch, pianoBox, width, height, theme);
-    drawPrayingFeedback(ctx, spatialGesture.praying, width, height, theme);
+    drawOpenPalmFeedback(ctx, spatialGesture.openPalm, width, height, theme);
   }
-  drawPrayingConfirmPulse(ctx, prayingConfirmPulse, width, height, theme, nowMs);
+  drawAnchorConfirmPulse(ctx, anchorConfirmPulse, width, height, theme, nowMs);
 }
 
 function drawMenuCursorLayer(
@@ -532,7 +536,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     activeKeyUntil,
     fingerPulseUntil,
     spatialGesture,
-    prayingConfirmPulse,
+    anchorConfirmPulse,
     menuCursor,
     menuConfirmPulse,
     scaleInfo,
@@ -551,7 +555,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     height,
     pianoBox,
     spatialGesture,
-    prayingConfirmPulse,
+    anchorConfirmPulse,
     theme,
     nowMs,
   );

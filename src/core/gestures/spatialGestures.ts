@@ -1,21 +1,36 @@
-import { DEFAULT_PIANO_BOX, clampPianoBox, type PianoBox } from '@/core/piano';
+import { DEFAULT_PIANO_BOX, MAX_PIANO_BOX_WIDTH, clampPianoBox, type PianoBox } from '@/core/piano';
 import type { HandLandmarksInput, LandmarkPoint } from './touchDetector';
 
 export const SPATIAL_WRIST_INDEX = 0;
 export const THUMB_TIP_INDEX = 4;
+export const INDEX_MCP_INDEX = 5;
+export const INDEX_PIP_INDEX = 6;
 export const INDEX_TIP_INDEX = 8;
 export const MIDDLE_MCP_INDEX = 9;
+export const MIDDLE_PIP_INDEX = 10;
 export const MIDDLE_TIP_INDEX = 12;
+export const RING_MCP_INDEX = 13;
+export const RING_PIP_INDEX = 14;
+export const RING_TIP_INDEX = 16;
+export const PINKY_MCP_INDEX = 17;
+export const PINKY_PIP_INDEX = 18;
+export const PINKY_TIP_INDEX = 20;
 
-export const DEFAULT_PRAYING_HOLD_MS = 600;
-export const DEFAULT_PRAYING_COOLDOWN_MS = 500;
-export const DEFAULT_PRAYING_MAX_WRIST_RATIO = 1.25;
-export const DEFAULT_PRAYING_MAX_TIP_RATIO = 1.25;
+export const DEFAULT_OPEN_PALM_HOLD_MS = 750;
+export const DEFAULT_OPEN_PALM_COOLDOWN_MS = 700;
+export const DEFAULT_OPEN_PALM_FINGER_EXTENSION_RATIO = 1.15;
+export const DEFAULT_OPEN_PALM_THUMB_INDEX_RATIO = 0.42;
+export const DEFAULT_OPEN_PALM_THUMB_PALM_RATIO = 0.58;
+export const DEFAULT_OPEN_PALM_MAX_STEP = 0.025;
+export const DEFAULT_OPEN_PALM_MAX_DRIFT = 0.055;
+
 export const DEFAULT_PINCH_THRESHOLD_RATIO = 0.38;
 export const DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS = 100;
 export const DEFAULT_DRAG_SMOOTHING_ALPHA = 0.35;
+export const DEFAULT_PINCH_MIN_SPAN_X = 0.18;
+export const DEFAULT_PINCH_MAX_SPAN_X = 0.68;
 export const MIN_RESIZE_WIDTH = 0.35;
-export const MAX_RESIZE_WIDTH = 0.94;
+export const MAX_RESIZE_WIDTH = MAX_PIANO_BOX_WIDTH;
 export const MIN_RESIZE_HEIGHT = 0.18;
 export const MAX_RESIZE_HEIGHT = 0.42;
 export const DEFAULT_MAX_GAP_MS = 1000;
@@ -24,12 +39,19 @@ const DEFAULT_HEIGHT_RATIO = DEFAULT_PIANO_BOX.h / DEFAULT_PIANO_BOX.w;
 const MIN_REQUIRED_LANDMARKS = 21;
 const MIN_HAND_SCALE = 1e-4;
 
+const FINGER_JOINT_CHAINS: ReadonlyArray<readonly [number, number, number]> = [
+  [INDEX_MCP_INDEX, INDEX_PIP_INDEX, INDEX_TIP_INDEX],
+  [MIDDLE_MCP_INDEX, MIDDLE_PIP_INDEX, MIDDLE_TIP_INDEX],
+  [RING_MCP_INDEX, RING_PIP_INDEX, RING_TIP_INDEX],
+  [PINKY_MCP_INDEX, PINKY_PIP_INDEX, PINKY_TIP_INDEX],
+];
+
 export interface SpatialPoint {
   x: number;
   y: number;
 }
 
-export interface PrayingGestureState {
+export interface OpenPalmGestureState {
   active: boolean;
   progress: number;
   center: SpatialPoint | null;
@@ -45,7 +67,7 @@ export interface DoublePinchGestureState {
 }
 
 export interface SpatialGestureResult {
-  praying: PrayingGestureState;
+  openPalm: OpenPalmGestureState;
   doublePinch: DoublePinchGestureState;
   nextBox: PianoBox | null;
   committedBox: PianoBox | null;
@@ -53,27 +75,31 @@ export interface SpatialGestureResult {
 }
 
 export interface SpatialGestureOptions {
-  prayingHoldMs?: number;
-  prayingCooldownMs?: number;
-  prayingMaxWristRatio?: number;
-  prayingMaxTipRatio?: number;
+  openPalmHoldMs?: number;
+  openPalmCooldownMs?: number;
+  openPalmFingerExtensionRatio?: number;
+  openPalmThumbIndexRatio?: number;
+  openPalmThumbPalmRatio?: number;
+  openPalmMaxStep?: number;
+  openPalmMaxDrift?: number;
   pinchThresholdRatio?: number;
   doublePinchDebounceMs?: number;
   dragSmoothingAlpha?: number;
+  pinchMinSpanX?: number;
+  pinchMaxSpanX?: number;
   maxGapMs?: number;
 }
 
 interface ParsedHandMetrics {
-  readonly wrist: LandmarkPoint;
-  readonly thumbTip: LandmarkPoint;
-  readonly indexTip: LandmarkPoint;
-  readonly middleTip: LandmarkPoint;
+  readonly id: string;
+  readonly palmCenter: SpatialPoint;
   readonly handScale: number;
   readonly isPinching: boolean;
   readonly pinchPoint: SpatialPoint;
+  readonly isOpenPalm: boolean;
 }
 
-const INACTIVE_PRAYING: PrayingGestureState = {
+const INACTIVE_OPEN_PALM: OpenPalmGestureState = {
   active: false,
   progress: 0,
   center: null,
@@ -104,15 +130,41 @@ function isFinitePoint(point: LandmarkPoint | undefined): point is LandmarkPoint
   return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
-function isUprightHand(hand: ParsedHandMetrics): boolean {
-  const verticalRise = hand.wrist.y - hand.middleTip.y;
-  const horizontalOffset = Math.abs(hand.middleTip.x - hand.wrist.x);
-  return verticalRise > 0 && verticalRise > horizontalOffset * 0.5;
+function isFourFingersExtendedUpward(
+  landmarks: readonly LandmarkPoint[],
+  wrist: LandmarkPoint,
+  extensionRatio: number,
+): boolean {
+  for (const [mcpIdx, pipIdx, tipIdx] of FINGER_JOINT_CHAINS) {
+    const mcp = landmarks[mcpIdx];
+    const pip = landmarks[pipIdx];
+    const tip = landmarks[tipIdx];
+    if (!isFinitePoint(mcp) || !isFinitePoint(pip) || !isFinitePoint(tip)) {
+      return false;
+    }
+
+    if (!(tip.y < pip.y && pip.y < mcp.y && mcp.y < wrist.y)) {
+      return false;
+    }
+
+    const tipWristDist = distance2D(tip, wrist);
+    const pipWristDist = distance2D(pip, wrist);
+    if (tipWristDist <= pipWristDist * extensionRatio) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function parseHandMetrics(
   hand: HandLandmarksInput,
-  pinchThresholdRatio: number,
+  options: {
+    pinchThresholdRatio: number;
+    openPalmFingerExtensionRatio: number;
+    openPalmThumbIndexRatio: number;
+    openPalmThumbPalmRatio: number;
+  },
 ): ParsedHandMetrics | null {
   if (hand.landmarks.length < MIN_REQUIRED_LANDMARKS) {
     return null;
@@ -120,16 +172,16 @@ function parseHandMetrics(
 
   const wrist = hand.landmarks[SPATIAL_WRIST_INDEX];
   const thumbTip = hand.landmarks[THUMB_TIP_INDEX];
+  const indexMcp = hand.landmarks[INDEX_MCP_INDEX];
   const indexTip = hand.landmarks[INDEX_TIP_INDEX];
   const middleMcp = hand.landmarks[MIDDLE_MCP_INDEX];
-  const middleTip = hand.landmarks[MIDDLE_TIP_INDEX];
 
   if (
     !isFinitePoint(wrist) ||
     !isFinitePoint(thumbTip) ||
+    !isFinitePoint(indexMcp) ||
     !isFinitePoint(indexTip) ||
-    !isFinitePoint(middleMcp) ||
-    !isFinitePoint(middleTip)
+    !isFinitePoint(middleMcp)
   ) {
     return null;
   }
@@ -140,45 +192,70 @@ function parseHandMetrics(
   }
 
   const pinchDistance = distance2D(thumbTip, indexTip);
-  const isPinching = pinchDistance < pinchThresholdRatio * handScale;
+  const isPinching = pinchDistance < options.pinchThresholdRatio * handScale;
   const pinchPoint: SpatialPoint = {
     x: (thumbTip.x + indexTip.x) / 2,
     y: (thumbTip.y + indexTip.y) / 2,
   };
+  const palmCenter: SpatialPoint = { x: middleMcp.x, y: middleMcp.y };
+
+  const thumbSpreadFromIndex =
+    distance2D(thumbTip, indexMcp) >= options.openPalmThumbIndexRatio * handScale;
+  const thumbSpreadFromPalm =
+    distance2D(thumbTip, middleMcp) >= options.openPalmThumbPalmRatio * handScale;
+  const isOpenPalm =
+    !isPinching &&
+    thumbSpreadFromIndex &&
+    thumbSpreadFromPalm &&
+    isFourFingersExtendedUpward(hand.landmarks, wrist, options.openPalmFingerExtensionRatio);
 
   return {
-    wrist,
-    thumbTip,
-    indexTip,
-    middleTip,
+    id: hand.id,
+    palmCenter,
     handScale,
     isPinching,
     pinchPoint,
+    isOpenPalm,
   };
 }
 
 export class SpatialGestureDetector {
-  private readonly prayingHoldMs: number;
-  private readonly prayingCooldownMs: number;
-  private readonly prayingMaxWristRatio: number;
-  private readonly prayingMaxTipRatio: number;
+  private readonly openPalmHoldMs: number;
+  private readonly openPalmCooldownMs: number;
+  private readonly openPalmFingerExtensionRatio: number;
+  private readonly openPalmThumbIndexRatio: number;
+  private readonly openPalmThumbPalmRatio: number;
+  private readonly openPalmMaxStep: number;
+  private readonly openPalmMaxDrift: number;
   private readonly pinchThresholdRatio: number;
   private readonly doublePinchDebounceMs: number;
   private readonly dragSmoothingAlpha: number;
+  private readonly pinchMinSpanX: number;
+  private readonly pinchMaxSpanX: number;
   private readonly maxGapMs: number;
 
-  private prayingStartMs: number | null = null;
-  private prayingCooldownUntilMs = Number.NEGATIVE_INFINITY;
+  private openPalmStartMs: number | null = null;
+  private openPalmHandId: string | null = null;
+  private openPalmAnchorCenter: SpatialPoint | null = null;
+  private openPalmPrevCenter: SpatialPoint | null = null;
+  private openPalmCooldownUntilMs = Number.NEGATIVE_INFINITY;
+
   private doublePinchCandidateStartMs: number | null = null;
   private doublePinchActive = false;
   private lastDragBox: PianoBox | null = null;
   private lastTimestampMs: number | null = null;
 
   constructor(options: SpatialGestureOptions = {}) {
-    this.prayingHoldMs = options.prayingHoldMs ?? DEFAULT_PRAYING_HOLD_MS;
-    this.prayingCooldownMs = options.prayingCooldownMs ?? DEFAULT_PRAYING_COOLDOWN_MS;
-    this.prayingMaxWristRatio = options.prayingMaxWristRatio ?? DEFAULT_PRAYING_MAX_WRIST_RATIO;
-    this.prayingMaxTipRatio = options.prayingMaxTipRatio ?? DEFAULT_PRAYING_MAX_TIP_RATIO;
+    this.openPalmHoldMs = options.openPalmHoldMs ?? DEFAULT_OPEN_PALM_HOLD_MS;
+    this.openPalmCooldownMs = options.openPalmCooldownMs ?? DEFAULT_OPEN_PALM_COOLDOWN_MS;
+    this.openPalmFingerExtensionRatio =
+      options.openPalmFingerExtensionRatio ?? DEFAULT_OPEN_PALM_FINGER_EXTENSION_RATIO;
+    this.openPalmThumbIndexRatio =
+      options.openPalmThumbIndexRatio ?? DEFAULT_OPEN_PALM_THUMB_INDEX_RATIO;
+    this.openPalmThumbPalmRatio =
+      options.openPalmThumbPalmRatio ?? DEFAULT_OPEN_PALM_THUMB_PALM_RATIO;
+    this.openPalmMaxStep = options.openPalmMaxStep ?? DEFAULT_OPEN_PALM_MAX_STEP;
+    this.openPalmMaxDrift = options.openPalmMaxDrift ?? DEFAULT_OPEN_PALM_MAX_DRIFT;
     this.pinchThresholdRatio = options.pinchThresholdRatio ?? DEFAULT_PINCH_THRESHOLD_RATIO;
     this.doublePinchDebounceMs = options.doublePinchDebounceMs ?? DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS;
     this.dragSmoothingAlpha = clamp(
@@ -186,6 +263,8 @@ export class SpatialGestureDetector {
       0.05,
       1,
     );
+    this.pinchMinSpanX = options.pinchMinSpanX ?? DEFAULT_PINCH_MIN_SPAN_X;
+    this.pinchMaxSpanX = options.pinchMaxSpanX ?? DEFAULT_PINCH_MAX_SPAN_X;
     this.maxGapMs = options.maxGapMs ?? DEFAULT_MAX_GAP_MS;
   }
 
@@ -199,14 +278,14 @@ export class SpatialGestureDetector {
       (this.lastTimestampMs !== null && timestampMs < this.lastTimestampMs)
     ) {
       return {
-        praying: INACTIVE_PRAYING,
+        openPalm: INACTIVE_OPEN_PALM,
         doublePinch: INACTIVE_DOUBLE_PINCH,
         nextBox: null,
         committedBox: null,
         suppressTouch:
           this.doublePinchActive ||
-          this.prayingStartMs !== null ||
-          (this.lastTimestampMs !== null && this.lastTimestampMs < this.prayingCooldownUntilMs),
+          this.openPalmStartMs !== null ||
+          (this.lastTimestampMs !== null && this.lastTimestampMs < this.openPalmCooldownUntilMs),
       };
     }
 
@@ -214,7 +293,7 @@ export class SpatialGestureDetector {
     let gapEndedPinch = false;
 
     if (this.lastTimestampMs !== null && timestampMs - this.lastTimestampMs > this.maxGapMs) {
-      this.prayingStartMs = null;
+      this.clearOpenPalmState();
       this.doublePinchCandidateStartMs = null;
       if (this.doublePinchActive) {
         this.doublePinchActive = false;
@@ -228,287 +307,294 @@ export class SpatialGestureDetector {
 
     const parsedHands: ParsedHandMetrics[] = [];
     for (const hand of hands) {
-      const metrics = parseHandMetrics(hand, this.pinchThresholdRatio);
+      const metrics = parseHandMetrics(hand, {
+        pinchThresholdRatio: this.pinchThresholdRatio,
+        openPalmFingerExtensionRatio: this.openPalmFingerExtensionRatio,
+        openPalmThumbIndexRatio: this.openPalmThumbIndexRatio,
+        openPalmThumbPalmRatio: this.openPalmThumbPalmRatio,
+      });
       if (metrics) {
         parsedHands.push(metrics);
       }
     }
 
-    if (parsedHands.length !== 2) {
-      return this.handleNonTwoHands(timestampMs, gapEndedPinch, gapCommittedBox);
-    }
+    const inOpenPalmCooldown = timestampMs < this.openPalmCooldownUntilMs;
 
-    const firstHand = parsedHands[0];
-    const secondHand = parsedHands[1];
-    if (!firstHand || !secondHand) {
-      return this.handleNonTwoHands(timestampMs, gapEndedPinch, gapCommittedBox);
-    }
-
-    const inPrayingCooldown = timestampMs < this.prayingCooldownUntilMs;
-    const isBothPinching = firstHand.isPinching && secondHand.isPinching;
-    const [leftPinch, rightPinch] =
-      firstHand.pinchPoint.x <= secondHand.pinchPoint.x
-        ? [firstHand.pinchPoint, secondHand.pinchPoint]
-        : [secondHand.pinchPoint, firstHand.pinchPoint];
-    const pinchMidpoint: SpatialPoint = {
-      x: (leftPinch.x + rightPinch.x) / 2,
-      y: (leftPinch.y + rightPinch.y) / 2,
-    };
-
-    const avgHandScale = (firstHand.handScale + secondHand.handScale) / 2;
-    const wristDist = distance2D(firstHand.wrist, secondHand.wrist);
-    const tipDist = distance2D(firstHand.middleTip, secondHand.middleTip);
-    const isPrayingPosture =
-      isUprightHand(firstHand) &&
-      isUprightHand(secondHand) &&
-      wristDist <= this.prayingMaxWristRatio * avgHandScale &&
-      tipDist <= this.prayingMaxTipRatio * avgHandScale;
-
-    const prayingCenter: SpatialPoint = {
-      x:
-        (firstHand.wrist.x + secondHand.wrist.x + firstHand.middleTip.x + secondHand.middleTip.x) /
-        4,
-      y:
-        (firstHand.wrist.y + secondHand.wrist.y + firstHand.middleTip.y + secondHand.middleTip.y) /
-        4,
-    };
-
-    if (this.doublePinchActive) {
-      this.prayingStartMs = null;
-
-      if (isBothPinching) {
-        const nextBox = this.computeSmoothedDragBox(
-          currentBox,
-          leftPinch,
-          rightPinch,
-          pinchMidpoint,
-        );
-        return {
-          praying: INACTIVE_PRAYING,
-          doublePinch: {
-            active: true,
-            endedThisFrame: false,
-            leftPinch,
-            rightPinch,
-            midpoint: pinchMidpoint,
-          },
-          nextBox,
-          committedBox: null,
-          suppressTouch: true,
+    if (parsedHands.length === 2) {
+      const firstHand = parsedHands[0];
+      const secondHand = parsedHands[1];
+      if (firstHand && secondHand) {
+        const isBothPinching = firstHand.isPinching && secondHand.isPinching;
+        const [leftPinch, rightPinch] =
+          firstHand.pinchPoint.x <= secondHand.pinchPoint.x
+            ? [firstHand.pinchPoint, secondHand.pinchPoint]
+            : [secondHand.pinchPoint, firstHand.pinchPoint];
+        const pinchMidpoint: SpatialPoint = {
+          x: (leftPinch.x + rightPinch.x) / 2,
+          y: (leftPinch.y + rightPinch.y) / 2,
         };
+
+        if (this.doublePinchActive) {
+          this.clearOpenPalmState();
+
+          if (isBothPinching) {
+            const nextBox = this.computeSmoothedDragBox(
+              currentBox,
+              leftPinch,
+              rightPinch,
+              pinchMidpoint,
+            );
+            return {
+              openPalm: INACTIVE_OPEN_PALM,
+              doublePinch: {
+                active: true,
+                endedThisFrame: false,
+                leftPinch,
+                rightPinch,
+                midpoint: pinchMidpoint,
+              },
+              nextBox,
+              committedBox: null,
+              suppressTouch: true,
+            };
+          }
+
+          const finalBox = this.lastDragBox;
+          this.doublePinchActive = false;
+          this.doublePinchCandidateStartMs = null;
+          this.lastDragBox = null;
+
+          return {
+            openPalm: INACTIVE_OPEN_PALM,
+            doublePinch: {
+              active: false,
+              endedThisFrame: true,
+              leftPinch: null,
+              rightPinch: null,
+              midpoint: null,
+            },
+            nextBox: null,
+            committedBox: finalBox,
+            suppressTouch: inOpenPalmCooldown,
+          };
+        }
+
+        if (isBothPinching) {
+          this.clearOpenPalmState();
+          if (this.doublePinchCandidateStartMs === null) {
+            this.doublePinchCandidateStartMs = timestampMs;
+          }
+
+          if (timestampMs - this.doublePinchCandidateStartMs >= this.doublePinchDebounceMs) {
+            this.doublePinchActive = true;
+            const nextBox = this.computeSmoothedDragBox(
+              currentBox,
+              leftPinch,
+              rightPinch,
+              pinchMidpoint,
+            );
+            return {
+              openPalm: INACTIVE_OPEN_PALM,
+              doublePinch: {
+                active: true,
+                endedThisFrame: false,
+                leftPinch,
+                rightPinch,
+                midpoint: pinchMidpoint,
+              },
+              nextBox,
+              committedBox: null,
+              suppressTouch: true,
+            };
+          }
+
+          return {
+            openPalm: INACTIVE_OPEN_PALM,
+            doublePinch: gapEndedPinch
+              ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
+              : INACTIVE_DOUBLE_PINCH,
+            nextBox: null,
+            committedBox: gapCommittedBox,
+            suppressTouch: inOpenPalmCooldown,
+          };
+        }
       }
-
-      const finalBox = this.lastDragBox;
-      this.doublePinchActive = false;
-      this.doublePinchCandidateStartMs = null;
-      this.lastDragBox = null;
-
-      return {
-        praying: INACTIVE_PRAYING,
-        doublePinch: {
-          active: false,
-          endedThisFrame: true,
-          leftPinch: null,
-          rightPinch: null,
-          midpoint: null,
-        },
-        nextBox: null,
-        committedBox: finalBox,
-        suppressTouch: inPrayingCooldown,
-      };
-    }
-
-    if (this.prayingStartMs !== null) {
-      this.doublePinchCandidateStartMs = null;
-
-      if (!isPrayingPosture) {
-        this.prayingStartMs = null;
-        return {
-          praying: INACTIVE_PRAYING,
-          doublePinch: gapEndedPinch
-            ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-            : INACTIVE_DOUBLE_PINCH,
-          nextBox: null,
-          committedBox: gapCommittedBox,
-          suppressTouch: inPrayingCooldown,
-        };
-      }
-
-      const elapsed = timestampMs - this.prayingStartMs;
-      const progress = clamp(this.prayingHoldMs > 0 ? elapsed / this.prayingHoldMs : 1, 0, 1);
-
-      if (elapsed >= this.prayingHoldMs) {
-        const anchoredBox = clampPianoBox({
-          cx: prayingCenter.x,
-          cy: prayingCenter.y,
-          w: currentBox.w,
-          h: currentBox.h,
-        });
-        this.prayingStartMs = null;
-        this.prayingCooldownUntilMs = timestampMs + this.prayingCooldownMs;
-
-        return {
-          praying: {
-            active: false,
-            progress: 1,
-            center: prayingCenter,
-            confirmedThisFrame: true,
-          },
-          doublePinch: gapEndedPinch
-            ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-            : INACTIVE_DOUBLE_PINCH,
-          nextBox: anchoredBox,
-          committedBox: anchoredBox,
-          suppressTouch: true,
-        };
-      }
-
-      return {
-        praying: {
-          active: true,
-          progress,
-          center: prayingCenter,
-          confirmedThisFrame: false,
-        },
-        doublePinch: gapEndedPinch
-          ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-          : INACTIVE_DOUBLE_PINCH,
-        nextBox: null,
-        committedBox: gapCommittedBox,
-        suppressTouch: true,
-      };
-    }
-
-    if (isBothPinching) {
-      this.prayingStartMs = null;
-      if (this.doublePinchCandidateStartMs === null) {
-        this.doublePinchCandidateStartMs = timestampMs;
-      }
-
-      if (timestampMs - this.doublePinchCandidateStartMs >= this.doublePinchDebounceMs) {
-        this.doublePinchActive = true;
-        const nextBox = this.computeSmoothedDragBox(
-          currentBox,
-          leftPinch,
-          rightPinch,
-          pinchMidpoint,
-        );
-        return {
-          praying: INACTIVE_PRAYING,
-          doublePinch: {
-            active: true,
-            endedThisFrame: false,
-            leftPinch,
-            rightPinch,
-            midpoint: pinchMidpoint,
-          },
-          nextBox,
-          committedBox: null,
-          suppressTouch: true,
-        };
-      }
-
-      return {
-        praying: INACTIVE_PRAYING,
-        doublePinch: gapEndedPinch
-          ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-          : INACTIVE_DOUBLE_PINCH,
-        nextBox: null,
-        committedBox: gapCommittedBox,
-        suppressTouch: inPrayingCooldown,
-      };
     }
 
     this.doublePinchCandidateStartMs = null;
 
-    if (isPrayingPosture && !inPrayingCooldown) {
-      this.prayingStartMs = timestampMs;
-      const immediateConfirm = this.prayingHoldMs <= 0;
-      if (immediateConfirm) {
-        const anchoredBox = clampPianoBox({
-          cx: prayingCenter.x,
-          cy: prayingCenter.y,
-          w: currentBox.w,
-          h: currentBox.h,
-        });
-        this.prayingStartMs = null;
-        this.prayingCooldownUntilMs = timestampMs + this.prayingCooldownMs;
-        return {
-          praying: {
-            active: false,
-            progress: 1,
-            center: prayingCenter,
-            confirmedThisFrame: true,
-          },
-          doublePinch: INACTIVE_DOUBLE_PINCH,
-          nextBox: anchoredBox,
-          committedBox: anchoredBox,
-          suppressTouch: true,
-        };
-      }
+    if (this.doublePinchActive) {
+      const finalBox = this.lastDragBox;
+      this.doublePinchActive = false;
+      this.lastDragBox = null;
+      this.clearOpenPalmState();
 
       return {
-        praying: {
-          active: true,
-          progress: 0,
-          center: prayingCenter,
-          confirmedThisFrame: false,
-        },
-        doublePinch: gapEndedPinch
-          ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-          : INACTIVE_DOUBLE_PINCH,
+        openPalm: INACTIVE_OPEN_PALM,
+        doublePinch: { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true },
+        nextBox: null,
+        committedBox: finalBox,
+        suppressTouch: inOpenPalmCooldown,
+      };
+    }
+
+    const baseDoublePinchState = gapEndedPinch
+      ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
+      : INACTIVE_DOUBLE_PINCH;
+
+    if (inOpenPalmCooldown) {
+      this.clearOpenPalmState();
+      return {
+        openPalm: INACTIVE_OPEN_PALM,
+        doublePinch: baseDoublePinchState,
         nextBox: null,
         committedBox: gapCommittedBox,
         suppressTouch: true,
       };
     }
 
+    const candidateHand = this.selectOpenPalmHand(parsedHands);
+    if (!candidateHand) {
+      this.clearOpenPalmState();
+      return {
+        openPalm: INACTIVE_OPEN_PALM,
+        doublePinch: baseDoublePinchState,
+        nextBox: null,
+        committedBox: gapCommittedBox,
+        suppressTouch: false,
+      };
+    }
+
+    if (this.openPalmStartMs === null || this.openPalmHandId !== candidateHand.id) {
+      this.openPalmHandId = candidateHand.id;
+      this.openPalmStartMs = timestampMs;
+      this.openPalmAnchorCenter = candidateHand.palmCenter;
+      this.openPalmPrevCenter = candidateHand.palmCenter;
+
+      if (this.openPalmHoldMs <= 0) {
+        return this.confirmOpenPalm(
+          candidateHand.palmCenter,
+          currentBox,
+          timestampMs,
+          baseDoublePinchState,
+        );
+      }
+
+      return {
+        openPalm: {
+          active: true,
+          progress: 0,
+          center: candidateHand.palmCenter,
+          confirmedThisFrame: false,
+        },
+        doublePinch: baseDoublePinchState,
+        nextBox: null,
+        committedBox: gapCommittedBox,
+        suppressTouch: true,
+      };
+    }
+
+    const stepDist = this.openPalmPrevCenter
+      ? distance2D(candidateHand.palmCenter, this.openPalmPrevCenter)
+      : 0;
+    const driftDist = this.openPalmAnchorCenter
+      ? distance2D(candidateHand.palmCenter, this.openPalmAnchorCenter)
+      : 0;
+    this.openPalmPrevCenter = candidateHand.palmCenter;
+
+    if (stepDist > this.openPalmMaxStep || driftDist > this.openPalmMaxDrift) {
+      this.openPalmStartMs = timestampMs;
+      this.openPalmAnchorCenter = candidateHand.palmCenter;
+      return {
+        openPalm: INACTIVE_OPEN_PALM,
+        doublePinch: baseDoublePinchState,
+        nextBox: null,
+        committedBox: gapCommittedBox,
+        suppressTouch: false,
+      };
+    }
+
+    const elapsed = timestampMs - this.openPalmStartMs;
+    const progress = clamp(this.openPalmHoldMs > 0 ? elapsed / this.openPalmHoldMs : 1, 0, 1);
+
+    if (elapsed >= this.openPalmHoldMs) {
+      return this.confirmOpenPalm(
+        candidateHand.palmCenter,
+        currentBox,
+        timestampMs,
+        baseDoublePinchState,
+      );
+    }
+
     return {
-      praying: INACTIVE_PRAYING,
-      doublePinch: gapEndedPinch
-        ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-        : INACTIVE_DOUBLE_PINCH,
+      openPalm: {
+        active: true,
+        progress,
+        center: candidateHand.palmCenter,
+        confirmedThisFrame: false,
+      },
+      doublePinch: baseDoublePinchState,
       nextBox: null,
       committedBox: gapCommittedBox,
-      suppressTouch: inPrayingCooldown,
+      suppressTouch: true,
     };
   }
 
   reset(): void {
-    this.prayingStartMs = null;
-    this.prayingCooldownUntilMs = Number.NEGATIVE_INFINITY;
+    this.clearOpenPalmState();
+    this.openPalmCooldownUntilMs = Number.NEGATIVE_INFINITY;
     this.doublePinchCandidateStartMs = null;
     this.doublePinchActive = false;
     this.lastDragBox = null;
     this.lastTimestampMs = null;
   }
 
-  private handleNonTwoHands(
-    timestampMs: number,
-    gapEndedPinch: boolean,
-    gapCommittedBox: PianoBox | null,
-  ): SpatialGestureResult {
-    this.prayingStartMs = null;
-    this.doublePinchCandidateStartMs = null;
+  private clearOpenPalmState(): void {
+    this.openPalmStartMs = null;
+    this.openPalmHandId = null;
+    this.openPalmAnchorCenter = null;
+    this.openPalmPrevCenter = null;
+  }
 
-    let endedThisFrame = gapEndedPinch;
-    let committedBox = gapCommittedBox;
-
-    if (this.doublePinchActive) {
-      this.doublePinchActive = false;
-      endedThisFrame = true;
-      committedBox = this.lastDragBox;
-      this.lastDragBox = null;
+  private selectOpenPalmHand(parsedHands: readonly ParsedHandMetrics[]): ParsedHandMetrics | null {
+    if (this.openPalmHandId !== null) {
+      const tracked = parsedHands.find(
+        (hand) => hand.id === this.openPalmHandId && hand.isOpenPalm,
+      );
+      if (tracked) {
+        return tracked;
+      }
     }
 
+    return parsedHands.find((hand) => hand.isOpenPalm) ?? null;
+  }
+
+  private confirmOpenPalm(
+    palmCenter: SpatialPoint,
+    currentBox: PianoBox,
+    timestampMs: number,
+    doublePinchState: DoublePinchGestureState,
+  ): SpatialGestureResult {
+    const anchoredBox = clampPianoBox({
+      cx: palmCenter.x,
+      cy: palmCenter.y,
+      w: currentBox.w,
+      h: currentBox.h,
+    });
+    this.clearOpenPalmState();
+    this.openPalmCooldownUntilMs = timestampMs + this.openPalmCooldownMs;
+
     return {
-      praying: INACTIVE_PRAYING,
-      doublePinch: endedThisFrame
-        ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-        : INACTIVE_DOUBLE_PINCH,
-      nextBox: null,
-      committedBox,
-      suppressTouch: timestampMs < this.prayingCooldownUntilMs,
+      openPalm: {
+        active: false,
+        progress: 1,
+        center: palmCenter,
+        confirmedThisFrame: true,
+      },
+      doublePinch: doublePinchState,
+      nextBox: anchoredBox,
+      committedBox: anchoredBox,
+      suppressTouch: true,
     };
   }
 
@@ -519,7 +605,9 @@ export class SpatialGestureDetector {
     midpoint: SpatialPoint,
   ): PianoBox {
     const spanX = Math.abs(rightPinch.x - leftPinch.x);
-    const targetW = clamp(spanX, MIN_RESIZE_WIDTH, MAX_RESIZE_WIDTH);
+    const spanRange = Math.max(1e-4, this.pinchMaxSpanX - this.pinchMinSpanX);
+    const spanRatio = clamp((spanX - this.pinchMinSpanX) / spanRange, 0, 1);
+    const targetW = MIN_RESIZE_WIDTH + spanRatio * (MAX_RESIZE_WIDTH - MIN_RESIZE_WIDTH);
     const targetH = clamp(targetW * DEFAULT_HEIGHT_RATIO, MIN_RESIZE_HEIGHT, MAX_RESIZE_HEIGHT);
     const targetBox = clampPianoBox({
       cx: midpoint.x,

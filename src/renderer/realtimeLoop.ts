@@ -24,16 +24,16 @@ import {
   projectLandmarkToCanvasNormalized,
   renderFrame,
   renderMenuCursorOverlay,
+  type AnchorConfirmPulse,
   type MenuConfirmPulse,
   type MenuCursorVisualState,
-  type PrayingConfirmPulse,
   type SpatialGestureVisualState,
 } from './canvasRenderer';
 import { getPianoTheme } from './themes';
 
 const KEY_HIGHLIGHT_DURATION_MS = 240;
 const FINGER_PULSE_DURATION_MS = 200;
-const PRAYING_CONFIRM_PULSE_MS = 450;
+const ANCHOR_CONFIRM_PULSE_MS = 450;
 const MENU_CONFIRM_PULSE_MS = 350;
 
 export interface AirPianoLoopDeps {
@@ -182,7 +182,7 @@ export class AirPianoLoop {
 
   private lastFingers: FingerSnapshot[] = [];
   private lastSpatialGesture: SpatialGestureVisualState | null = null;
-  private prayingConfirmPulse: PrayingConfirmPulse | null = null;
+  private anchorConfirmPulse: AnchorConfirmPulse | null = null;
   private lastMenuCursor: MenuCursorVisualState | null = null;
   private menuConfirmPulse: MenuConfirmPulse | null = null;
   private readonly activeKeyUntil = new Map<string, number>();
@@ -269,7 +269,7 @@ export class AirPianoLoop {
 
     this.lastFingers = [];
     this.lastSpatialGesture = null;
-    this.prayingConfirmPulse = null;
+    this.anchorConfirmPulse = null;
     this.lastMenuCursor = null;
     this.menuConfirmPulse = null;
     this.activeKeyUntil.clear();
@@ -396,12 +396,12 @@ export class AirPianoLoop {
         this.activePianoBox = spatialResult.nextBox;
       }
 
-      if (spatialResult.praying.confirmedThisFrame && spatialResult.praying.center) {
-        this.prayingConfirmPulse = {
-          x: spatialResult.praying.center.x,
-          y: spatialResult.praying.center.y,
+      if (spatialResult.openPalm.confirmedThisFrame && spatialResult.openPalm.center) {
+        this.anchorConfirmPulse = {
+          x: spatialResult.openPalm.center.x,
+          y: spatialResult.openPalm.center.y,
           startedAtMs: nowMs,
-          expiresAtMs: nowMs + PRAYING_CONFIRM_PULSE_MS,
+          expiresAtMs: nowMs + ANCHOR_CONFIRM_PULSE_MS,
         };
       }
 
@@ -413,7 +413,7 @@ export class AirPianoLoop {
       }
 
       this.lastSpatialGesture = {
-        praying: spatialResult.praying,
+        openPalm: spatialResult.openPalm,
         doublePinch: spatialResult.doublePinch,
       };
 
@@ -502,8 +502,8 @@ export class AirPianoLoop {
       usePianoStore.getState().setDetectedChord(evaluatedChord);
     }
 
-    if (this.prayingConfirmPulse && nowMs >= this.prayingConfirmPulse.expiresAtMs) {
-      this.prayingConfirmPulse = null;
+    if (this.anchorConfirmPulse && nowMs >= this.anchorConfirmPulse.expiresAtMs) {
+      this.anchorConfirmPulse = null;
     }
     if (this.menuConfirmPulse && nowMs >= this.menuConfirmPulse.expiresAtMs) {
       this.menuConfirmPulse = null;
@@ -524,7 +524,7 @@ export class AirPianoLoop {
       activeKeyUntil: this.activeKeyUntil,
       fingerPulseUntil: this.fingerPulseUntil,
       spatialGesture: this.lastSpatialGesture,
-      prayingConfirmPulse: this.prayingConfirmPulse,
+      anchorConfirmPulse: this.anchorConfirmPulse,
       menuCursor: this.cursorCtx ? null : this.lastMenuCursor,
       menuConfirmPulse: this.cursorCtx ? null : this.menuConfirmPulse,
       scaleInfo: this.cachedScaleInfo,

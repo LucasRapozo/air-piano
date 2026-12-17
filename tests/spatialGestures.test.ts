@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
-  DEFAULT_PRAYING_COOLDOWN_MS,
-  DEFAULT_PRAYING_HOLD_MS,
+  DEFAULT_OPEN_PALM_COOLDOWN_MS,
+  DEFAULT_OPEN_PALM_HOLD_MS,
   MAX_RESIZE_HEIGHT,
   MAX_RESIZE_WIDTH,
   MIN_RESIZE_HEIGHT,
@@ -11,79 +11,129 @@ import {
   type HandLandmarksInput,
   type LandmarkPoint,
 } from '@/core/gestures';
-import { DEFAULT_PIANO_BOX, type PianoBox } from '@/core/piano';
+import { DEFAULT_PIANO_BOX, PIANO_BOX_HORIZONTAL_MARGIN, type PianoBox } from '@/core/piano';
+
+type HandPosture = 'openPalm' | 'curled' | 'tuckedThumb' | 'inverted' | 'pinch';
 
 interface SpatialHandSpec {
   id: string;
-  wristX: number;
-  wristY: number;
+  posture: HandPosture;
+  palmX?: number;
+  palmY?: number;
   pinchX?: number;
   pinchY?: number;
-  pinching?: boolean;
-  upright?: boolean;
   handScale?: number;
 }
 
 function createSpatialHand(spec: SpatialHandSpec): HandLandmarksInput {
-  const handScale = spec.handScale ?? 0.12;
-  const upright = spec.upright ?? true;
-  const pinching = spec.pinching ?? false;
-  const pinchX = spec.pinchX ?? spec.wristX;
-  const pinchY = spec.pinchY ?? spec.wristY - handScale;
-  const pinchGap = pinching ? handScale * 0.12 : handScale * 0.75;
+  const hs = spec.handScale ?? 0.12;
+  const palmX = spec.palmX ?? spec.pinchX ?? 0.5;
+  const palmY = spec.palmY ?? spec.pinchY ?? 0.5;
+  const wristY = spec.posture === 'inverted' ? palmY - hs : palmY + hs;
 
   const landmarks: LandmarkPoint[] = Array.from({ length: 21 }, () => ({
-    x: spec.wristX,
-    y: spec.wristY,
+    x: palmX,
+    y: wristY,
     z: 0,
   }));
 
-  landmarks[0] = { x: spec.wristX, y: spec.wristY, z: 0 };
-  landmarks[4] = { x: pinchX - pinchGap / 2, y: pinchY, z: 0 };
-  landmarks[8] = { x: pinchX + pinchGap / 2, y: pinchY, z: 0 };
-  landmarks[9] = {
-    x: spec.wristX,
-    y: upright ? spec.wristY - handScale : spec.wristY + handScale,
-    z: 0,
-  };
-  landmarks[12] = {
-    x: spec.wristX,
-    y: upright ? spec.wristY - handScale * 1.75 : spec.wristY + handScale * 1.75,
-    z: 0,
-  };
+  landmarks[0] = { x: palmX, y: wristY, z: 0 };
+  landmarks[9] = { x: palmX, y: palmY, z: 0 };
+
+  if (spec.posture === 'pinch') {
+    const px = spec.pinchX ?? palmX;
+    const py = spec.pinchY ?? palmY;
+    const gap = hs * 0.12;
+    landmarks[4] = { x: px - gap / 2, y: py, z: 0 };
+    landmarks[5] = { x: px - 0.3 * hs, y: py + 0.04 * hs, z: 0 };
+    landmarks[8] = { x: px + gap / 2, y: py, z: 0 };
+    landmarks[12] = { x: px, y: py - 0.3 * hs, z: 0 };
+    return { id: spec.id, landmarks };
+  }
+
+  const fingerColumns: ReadonlyArray<
+    readonly [mcp: number, pip: number, tip: number, dx: number, dy: number]
+  > = [
+    [5, 6, 8, -0.32, 0.04],
+    [9, 10, 12, 0, 0],
+    [13, 14, 16, 0.32, 0.04],
+    [17, 18, 20, 0.62, 0.12],
+  ];
+
+  for (const [mcpIdx, pipIdx, tipIdx, dx, dy] of fingerColumns) {
+    const mcpX = palmX + dx * hs;
+    const mcpY = spec.posture === 'inverted' ? palmY - dy * hs : palmY + dy * hs;
+    landmarks[mcpIdx] = { x: mcpX, y: mcpY, z: 0 };
+
+    if (spec.posture === 'inverted') {
+      landmarks[pipIdx] = { x: mcpX, y: mcpY + 0.55 * hs, z: 0 };
+      landmarks[tipIdx] = { x: mcpX, y: mcpY + 1.05 * hs, z: 0 };
+    } else if (spec.posture === 'curled') {
+      const pipY = mcpY - 0.25 * hs;
+      landmarks[pipIdx] = { x: mcpX, y: pipY, z: 0 };
+      landmarks[tipIdx] = { x: mcpX, y: pipY + 0.32 * hs, z: 0 };
+    } else {
+      landmarks[pipIdx] = { x: mcpX, y: mcpY - 0.55 * hs, z: 0 };
+      landmarks[tipIdx] = { x: mcpX, y: mcpY - 1.05 * hs, z: 0 };
+    }
+  }
+
+  if (spec.posture === 'tuckedThumb') {
+    landmarks[4] = { x: palmX + 0.05 * hs, y: palmY - 0.02 * hs, z: 0 };
+  } else if (spec.posture === 'inverted') {
+    landmarks[4] = { x: palmX - 0.95 * hs, y: palmY - 0.25 * hs, z: 0 };
+  } else {
+    landmarks[4] = { x: palmX - 0.95 * hs, y: palmY + 0.25 * hs, z: 0 };
+  }
 
   return { id: spec.id, landmarks };
 }
 
-function createPrayingHands(centerX = 0.45, wristY = 0.62, spacing = 0.08): HandLandmarksInput[] {
-  return [
-    createSpatialHand({ id: 'Left', wristX: centerX - spacing / 2, wristY }),
-    createSpatialHand({ id: 'Right', wristX: centerX + spacing / 2, wristY }),
-  ];
-}
-
 describe('SpatialGestureDetector', () => {
-  it('accumulates praying progress with occlusion-tolerant spacing and anchors PianoBox after 600ms', () => {
+  it('anchors PianoBox cleanly after holding a steady single open palm for 750ms', () => {
     const detector = new SpatialGestureDetector();
-    const hands = createPrayingHands(0.42, 0.58, 0.08);
     const startBox: PianoBox = { ...DEFAULT_PIANO_BOX };
+    const palmHand = createSpatialHand({
+      id: 'Right',
+      posture: 'openPalm',
+      palmX: 0.42,
+      palmY: 0.54,
+    });
 
-    const startRes = detector.update(hands, startBox, 0);
-    expect(startRes.praying.active).toBe(true);
-    expect(startRes.praying.progress).toBe(0);
-    expect(startRes.praying.confirmedThisFrame).toBe(false);
+    const startRes = detector.update([palmHand], startBox, 0);
+    expect(startRes.openPalm.active).toBe(true);
+    expect(startRes.openPalm.progress).toBe(0);
+    expect(startRes.openPalm.confirmedThisFrame).toBe(false);
     expect(startRes.suppressTouch).toBe(true);
 
-    const midRes = detector.update(hands, startBox, DEFAULT_PRAYING_HOLD_MS / 2);
-    expect(midRes.praying.active).toBe(true);
-    expect(midRes.praying.progress).toBeCloseTo(0.5, 5);
-    expect(midRes.praying.confirmedThisFrame).toBe(false);
+    // Tolerate tiny sensor micro-jitter well within stability thresholds
+    const jitteredPalm = createSpatialHand({
+      id: 'Right',
+      posture: 'openPalm',
+      palmX: 0.424,
+      palmY: 0.543,
+    });
+    const midRes = detector.update([jitteredPalm], startBox, DEFAULT_OPEN_PALM_HOLD_MS / 2);
+    expect(midRes.openPalm.active).toBe(true);
+    expect(midRes.openPalm.progress).toBeCloseTo(0.5, 5);
+    expect(midRes.openPalm.confirmedThisFrame).toBe(false);
     expect(midRes.suppressTouch).toBe(true);
 
-    const confirmRes = detector.update(hands, startBox, DEFAULT_PRAYING_HOLD_MS);
-    expect(confirmRes.praying.active).toBe(false);
-    expect(confirmRes.praying.progress).toBe(1);
-    expect(confirmRes.praying.confirmedThisFrame).toBe(true);
+    // Also tolerate a second relaxed non-pinching hand in the frame
+    const relaxedSecondHand = createSpatialHand({
+      id: 'Left',
+      posture: 'curled',
+      palmX: 0.25,
+      palmY: 0.65,
+    });
+    const confirmRes = detector.update(
+      [relaxedSecondHand, jitteredPalm],
+      startBox,
+      DEFAULT_OPEN_PALM_HOLD_MS,
+    );
+    expect(confirmRes.openPalm.active).toBe(false);
+    expect(confirmRes.openPalm.progress).toBe(1);
+    expect(confirmRes.openPalm.confirmedThisFrame).toBe(true);
     expect(confirmRes.suppressTouch).toBe(true);
     expect(confirmRes.nextBox).not.toBeNull();
     expect(confirmRes.committedBox).toEqual(confirmRes.nextBox);
@@ -91,163 +141,191 @@ describe('SpatialGestureDetector', () => {
     if (confirmRes.committedBox) {
       expect(confirmRes.committedBox.w).toBe(startBox.w);
       expect(confirmRes.committedBox.h).toBe(startBox.h);
-      expect(confirmRes.committedBox.cx).toBeCloseTo(0.42, 5);
-      expect(confirmRes.committedBox.cy).toBeCloseTo(0.475, 5);
+      expect(confirmRes.committedBox.cx).toBeCloseTo(0.424, 5);
+      expect(confirmRes.committedBox.cy).toBeCloseTo(0.543, 5);
     }
 
-    // Anchoring near screen boundary clamps the PianoBox inside [0, 1]
+    // Anchoring near screen edges respects clampPianoBox horizontal & vertical margins
     const edgeDetector = new SpatialGestureDetector();
-    const edgeHands = createPrayingHands(0.95, 0.98, 0.06);
-    edgeDetector.update(edgeHands, startBox, 0);
-    const edgeConfirm = edgeDetector.update(edgeHands, startBox, DEFAULT_PRAYING_HOLD_MS);
+    const edgePalm = createSpatialHand({
+      id: 'Right',
+      posture: 'openPalm',
+      palmX: 0.96,
+      palmY: 0.98,
+    });
+    edgeDetector.update([edgePalm], startBox, 0);
+    const edgeConfirm = edgeDetector.update([edgePalm], startBox, DEFAULT_OPEN_PALM_HOLD_MS);
     expect(edgeConfirm.committedBox).not.toBeNull();
     if (edgeConfirm.committedBox) {
-      expect(edgeConfirm.committedBox.cx + edgeConfirm.committedBox.w / 2).toBeLessThanOrEqual(1);
+      expect(edgeConfirm.committedBox.cx + edgeConfirm.committedBox.w / 2).toBeLessThanOrEqual(
+        1 - PIANO_BOX_HORIZONTAL_MARGIN + 1e-9,
+      );
       expect(edgeConfirm.committedBox.cy + edgeConfirm.committedBox.h / 2).toBeLessThanOrEqual(1);
     }
   });
 
-  it('resets praying progress when hands separate, invert, or drop to one hand before 600ms', () => {
+  it('rejects curled fingers, tucked thumb, inverted hand, and moving open palm', () => {
     const detector = new SpatialGestureDetector();
-    const closeHands = createPrayingHands(0.5, 0.6, 0.07);
 
-    detector.update(closeHands, DEFAULT_PIANO_BOX, 0);
-    const halfway = detector.update(closeHands, DEFAULT_PIANO_BOX, 350);
-    expect(halfway.praying.progress).toBeGreaterThan(0.5);
+    const curled = createSpatialHand({ id: 'Right', posture: 'curled', palmX: 0.5, palmY: 0.55 });
+    expect(detector.update([curled], DEFAULT_PIANO_BOX, 0).openPalm.active).toBe(false);
+    expect(detector.update([curled], DEFAULT_PIANO_BOX, 800).openPalm.confirmedThisFrame).toBe(
+      false,
+    );
 
-    // Hands move apart before 600ms
-    const apartHands = createPrayingHands(0.5, 0.6, 0.4);
-    const separated = detector.update(apartHands, DEFAULT_PIANO_BOX, 450);
-    expect(separated.praying.active).toBe(false);
-    expect(separated.praying.progress).toBe(0);
-    expect(separated.suppressTouch).toBe(false);
+    const tucked = createSpatialHand({
+      id: 'Right',
+      posture: 'tuckedThumb',
+      palmX: 0.5,
+      palmY: 0.55,
+    });
+    expect(detector.update([tucked], DEFAULT_PIANO_BOX, 900).openPalm.active).toBe(false);
 
-    // Restart and invert hands
-    detector.update(closeHands, DEFAULT_PIANO_BOX, 500);
-    const invertedHands = [
-      createSpatialHand({ id: 'Left', wristX: 0.46, wristY: 0.5, upright: false }),
-      createSpatialHand({ id: 'Right', wristX: 0.54, wristY: 0.5, upright: false }),
-    ];
-    const inverted = detector.update(invertedHands, DEFAULT_PIANO_BOX, 700);
-    expect(inverted.praying.active).toBe(false);
-    expect(inverted.praying.progress).toBe(0);
+    const inverted = createSpatialHand({
+      id: 'Right',
+      posture: 'inverted',
+      palmX: 0.5,
+      palmY: 0.55,
+    });
+    expect(detector.update([inverted], DEFAULT_PIANO_BOX, 1000).openPalm.active).toBe(false);
 
-    // Restart and drop to a single hand
-    detector.update(closeHands, DEFAULT_PIANO_BOX, 800);
-    const singleHandOnly = closeHands.slice(0, 1);
-    const oneHand = detector.update(singleHandOnly, DEFAULT_PIANO_BOX, 950);
-    expect(oneHand.praying.active).toBe(false);
-    expect(oneHand.praying.progress).toBe(0);
+    // Moving open palm with rapid steps resets progress and never confirms
+    const rapidDetector = new SpatialGestureDetector();
+    for (let step = 0; step <= 10; step += 1) {
+      const movingHand = createSpatialHand({
+        id: 'Right',
+        posture: 'openPalm',
+        palmX: 0.2 + step * 0.04,
+        palmY: 0.5,
+      });
+      const res = rapidDetector.update([movingHand], DEFAULT_PIANO_BOX, step * 100);
+      expect(res.openPalm.confirmedThisFrame).toBe(false);
+      if (step > 0) {
+        expect(res.openPalm.active).toBe(false);
+        expect(res.openPalm.progress).toBe(0);
+      }
+    }
+
+    // Gradual drift beyond maxDrift also resets hold before 750ms
+    const driftDetector = new SpatialGestureDetector();
+    for (let step = 0; step <= 10; step += 1) {
+      const driftingHand = createSpatialHand({
+        id: 'Right',
+        posture: 'openPalm',
+        palmX: 0.2 + step * 0.015,
+        palmY: 0.5,
+      });
+      const res = driftDetector.update([driftingHand], DEFAULT_PIANO_BOX, step * 100);
+      expect(res.openPalm.confirmedThisFrame).toBe(false);
+    }
   });
 
-  it('enforces post-confirmation praying cooldown before allowing a new hold', () => {
+  it('enforces post-confirmation open palm cooldown before starting a new hold', () => {
     const detector = new SpatialGestureDetector();
-    const hands = createPrayingHands(0.5, 0.6, 0.06);
+    const palm = createSpatialHand({
+      id: 'Right',
+      posture: 'openPalm',
+      palmX: 0.5,
+      palmY: 0.56,
+    });
 
-    detector.update(hands, DEFAULT_PIANO_BOX, 0);
-    const confirmed = detector.update(hands, DEFAULT_PIANO_BOX, DEFAULT_PRAYING_HOLD_MS);
-    expect(confirmed.praying.confirmedThisFrame).toBe(true);
+    detector.update([palm], DEFAULT_PIANO_BOX, 0);
+    const confirmed = detector.update([palm], DEFAULT_PIANO_BOX, DEFAULT_OPEN_PALM_HOLD_MS);
+    expect(confirmed.openPalm.confirmedThisFrame).toBe(true);
 
-    // Inside cooldown window: must not restart praying, keeps touch suppressed
+    const committedBox = confirmed.committedBox ?? DEFAULT_PIANO_BOX;
     const inCooldown = detector.update(
-      hands,
-      confirmed.committedBox ?? DEFAULT_PIANO_BOX,
-      DEFAULT_PRAYING_HOLD_MS + DEFAULT_PRAYING_COOLDOWN_MS - 50,
+      [palm],
+      committedBox,
+      DEFAULT_OPEN_PALM_HOLD_MS + DEFAULT_OPEN_PALM_COOLDOWN_MS - 50,
     );
-    expect(inCooldown.praying.active).toBe(false);
-    expect(inCooldown.praying.confirmedThisFrame).toBe(false);
+    expect(inCooldown.openPalm.active).toBe(false);
+    expect(inCooldown.openPalm.confirmedThisFrame).toBe(false);
     expect(inCooldown.suppressTouch).toBe(true);
 
-    // After cooldown expires: fresh praying hold starts cleanly
     const afterCooldown = detector.update(
-      hands,
-      confirmed.committedBox ?? DEFAULT_PIANO_BOX,
-      DEFAULT_PRAYING_HOLD_MS + DEFAULT_PRAYING_COOLDOWN_MS + 10,
+      [palm],
+      committedBox,
+      DEFAULT_OPEN_PALM_HOLD_MS + DEFAULT_OPEN_PALM_COOLDOWN_MS + 10,
     );
-    expect(afterCooldown.praying.active).toBe(true);
-    expect(afterCooldown.praying.progress).toBe(0);
+    expect(afterCooldown.openPalm.active).toBe(true);
+    expect(afterCooldown.openPalm.progress).toBe(0);
+    expect(afterCooldown.suppressTouch).toBe(true);
   });
 
-  it('activates double pinch with both hands pinching, resizes and centers box, and commits on release', () => {
+  it('maps double pinch across safe camera bounds up to max edge-to-edge width (0.96) and commits on release', () => {
     const detector = new SpatialGestureDetector();
-    const leftHand = createSpatialHand({
+    const leftSafeEdge = createSpatialHand({
       id: 'Left',
-      wristX: 0.25,
-      wristY: 0.65,
-      pinchX: 0.25,
-      pinchY: 0.52,
-      pinching: true,
+      posture: 'pinch',
+      pinchX: 0.16,
+      pinchY: 0.62,
     });
-    const rightHand = createSpatialHand({
+    const rightSafeEdge = createSpatialHand({
       id: 'Right',
-      wristX: 0.75,
-      wristY: 0.65,
-      pinchX: 0.75,
-      pinchY: 0.52,
-      pinching: true,
+      posture: 'pinch',
+      pinchX: 0.84,
+      pinchY: 0.62,
     });
 
-    // Debounce start frame
-    const initial = detector.update([leftHand, rightHand], DEFAULT_PIANO_BOX, 0);
+    const initial = detector.update([leftSafeEdge, rightSafeEdge], DEFAULT_PIANO_BOX, 0);
     expect(initial.doublePinch.active).toBe(false);
     expect(initial.nextBox).toBeNull();
     expect(initial.committedBox).toBeNull();
 
-    // Past debounce threshold -> active drag
-    const activeStart = detector.update(
-      [leftHand, rightHand],
-      DEFAULT_PIANO_BOX,
-      DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
-    );
+    let t = DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS;
+    const activeStart = detector.update([leftSafeEdge, rightSafeEdge], DEFAULT_PIANO_BOX, t);
     expect(activeStart.doublePinch.active).toBe(true);
     expect(activeStart.suppressTouch).toBe(true);
     expect(activeStart.nextBox).not.toBeNull();
     expect(activeStart.committedBox).toBeNull();
 
-    // Move pinches closer and higher over several frames to verify smoothing & width/height bounds
     let currentBox = activeStart.nextBox ?? DEFAULT_PIANO_BOX;
-    let t = DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS;
-    const narrowLeft = createSpatialHand({
-      id: 'Left',
-      wristX: 0.35,
-      wristY: 0.58,
-      pinchX: 0.36,
-      pinchY: 0.44,
-      pinching: true,
-    });
-    const narrowRight = createSpatialHand({
-      id: 'Right',
-      wristX: 0.52,
-      wristY: 0.58,
-      pinchX: 0.5,
-      pinchY: 0.44,
-      pinching: true,
-    });
-
-    for (let step = 0; step < 12; step += 1) {
+    for (let step = 0; step < 30; step += 1) {
       t += 16;
-      const dragRes = detector.update([narrowLeft, narrowRight], currentBox, t);
+      const dragRes = detector.update([leftSafeEdge, rightSafeEdge], currentBox, t);
       expect(dragRes.doublePinch.active).toBe(true);
-      expect(dragRes.suppressTouch).toBe(true);
       expect(dragRes.committedBox).toBeNull();
-      expect(dragRes.nextBox).not.toBeNull();
       if (dragRes.nextBox) {
         currentBox = dragRes.nextBox;
       }
     }
 
-    expect(currentBox.w).toBeGreaterThanOrEqual(MIN_RESIZE_WIDTH);
-    expect(currentBox.w).toBeLessThanOrEqual(MAX_RESIZE_WIDTH);
+    // Reaches max edge-to-edge width 0.96 even with pinches at 0.16 and 0.84 (span = 0.68)
+    expect(currentBox.w).toBeCloseTo(MAX_RESIZE_WIDTH, 3);
+    expect(currentBox.w).toBeLessThanOrEqual(0.96);
+    expect(currentBox.cx).toBeCloseTo(0.5, 3);
     expect(currentBox.h).toBeGreaterThanOrEqual(MIN_RESIZE_HEIGHT);
     expect(currentBox.h).toBeLessThanOrEqual(MAX_RESIZE_HEIGHT);
-    expect(currentBox.cx).toBeLessThan(0.5);
-    expect(currentBox.cy).toBeLessThan(DEFAULT_PIANO_BOX.cy);
 
-    // Release pinch -> commits final box once
+    // Move pinches narrow and higher to shrink within MIN_RESIZE_WIDTH
+    const narrowLeft = createSpatialHand({
+      id: 'Left',
+      posture: 'pinch',
+      pinchX: 0.36,
+      pinchY: 0.44,
+    });
+    const narrowRight = createSpatialHand({
+      id: 'Right',
+      posture: 'pinch',
+      pinchX: 0.5,
+      pinchY: 0.44,
+    });
+    for (let step = 0; step < 25; step += 1) {
+      t += 16;
+      const shrinkRes = detector.update([narrowLeft, narrowRight], currentBox, t);
+      if (shrinkRes.nextBox) {
+        currentBox = shrinkRes.nextBox;
+      }
+    }
+    expect(currentBox.w).toBeCloseTo(MIN_RESIZE_WIDTH, 3);
+    expect(currentBox.cx).toBeLessThan(0.5);
+    expect(currentBox.cy).toBeLessThan(0.5);
+
     const released = detector.update(
       [
-        createSpatialHand({ id: 'Left', wristX: 0.35, wristY: 0.58, pinching: false }),
-        createSpatialHand({ id: 'Right', wristX: 0.52, wristY: 0.58, pinching: false }),
+        createSpatialHand({ id: 'Left', posture: 'curled', palmX: 0.36, palmY: 0.52 }),
+        createSpatialHand({ id: 'Right', posture: 'curled', palmX: 0.5, palmY: 0.52 }),
       ],
       currentBox,
       t + 16,
@@ -263,15 +341,15 @@ describe('SpatialGestureDetector', () => {
 
     const oneHandPinch = createSpatialHand({
       id: 'Right',
-      wristX: 0.6,
-      wristY: 0.6,
-      pinching: true,
+      posture: 'pinch',
+      pinchX: 0.6,
+      pinchY: 0.6,
     });
-    const nonPinchHand = createSpatialHand({
+    const curledHand = createSpatialHand({
       id: 'Left',
-      wristX: 0.3,
-      wristY: 0.6,
-      pinching: false,
+      posture: 'curled',
+      palmX: 0.3,
+      palmY: 0.6,
     });
 
     const singleHandRes = detector.update([oneHandPinch], DEFAULT_PIANO_BOX, 0);
@@ -280,9 +358,9 @@ describe('SpatialGestureDetector', () => {
     expect(singleHandLater.doublePinch.active).toBe(false);
     expect(singleHandLater.suppressTouch).toBe(false);
 
-    const twoHandsOnePinch = detector.update([nonPinchHand, oneHandPinch], DEFAULT_PIANO_BOX, 400);
+    const twoHandsOnePinch = detector.update([curledHand, oneHandPinch], DEFAULT_PIANO_BOX, 400);
     const twoHandsOnePinchLater = detector.update(
-      [nonPinchHand, oneHandPinch],
+      [curledHand, oneHandPinch],
       DEFAULT_PIANO_BOX,
       600,
     );
@@ -291,92 +369,56 @@ describe('SpatialGestureDetector', () => {
     expect(twoHandsOnePinchLater.suppressTouch).toBe(false);
   });
 
-  it('enforces mutual exclusion between active double pinch and in-progress praying', () => {
-    // 1. Active double pinch ignores praying even when hands come close together
+  it('enforces mutual exclusion between double pinch and open palm', () => {
+    // 1. Active double pinch cancels/ignores open palm even across transition frames
     const pinchDetector = new SpatialGestureDetector();
-    const widePinch = [
-      createSpatialHand({
-        id: 'Left',
-        wristX: 0.25,
-        wristY: 0.6,
-        pinchX: 0.25,
-        pinchY: 0.5,
-        pinching: true,
-      }),
-      createSpatialHand({
-        id: 'Right',
-        wristX: 0.75,
-        wristY: 0.6,
-        pinchX: 0.75,
-        pinchY: 0.5,
-        pinching: true,
-      }),
+    const pinchPair = [
+      createSpatialHand({ id: 'Left', posture: 'pinch', pinchX: 0.25, pinchY: 0.55 }),
+      createSpatialHand({ id: 'Right', posture: 'pinch', pinchX: 0.75, pinchY: 0.55 }),
     ];
-    pinchDetector.update(widePinch, DEFAULT_PIANO_BOX, 0);
+    pinchDetector.update(pinchPair, DEFAULT_PIANO_BOX, 0);
     const activePinch = pinchDetector.update(
-      widePinch,
+      pinchPair,
       DEFAULT_PIANO_BOX,
       DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
     );
     expect(activePinch.doublePinch.active).toBe(true);
+    expect(activePinch.openPalm.active).toBe(false);
 
-    const closePinch = [
-      createSpatialHand({
-        id: 'Left',
-        wristX: 0.47,
-        wristY: 0.6,
-        pinchX: 0.47,
-        pinchY: 0.5,
-        pinching: true,
-      }),
-      createSpatialHand({
-        id: 'Right',
-        wristX: 0.53,
-        wristY: 0.6,
-        pinchX: 0.53,
-        pinchY: 0.5,
-        pinching: true,
-      }),
+    // Releasing double pinch directly to an open palm must end double pinch cleanly without starting open palm on that same frame
+    const releaseToOpenPalm = [
+      createSpatialHand({ id: 'Left', posture: 'curled', palmX: 0.25, palmY: 0.55 }),
+      createSpatialHand({ id: 'Right', posture: 'openPalm', palmX: 0.75, palmY: 0.55 }),
     ];
-    const duringPinch = pinchDetector.update(
-      closePinch,
+    const onRelease = pinchDetector.update(
+      releaseToOpenPalm,
       activePinch.nextBox ?? DEFAULT_PIANO_BOX,
-      DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS + 700,
+      DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS + 50,
     );
-    expect(duringPinch.doublePinch.active).toBe(true);
-    expect(duringPinch.praying.active).toBe(false);
-    expect(duringPinch.praying.confirmedThisFrame).toBe(false);
+    expect(onRelease.doublePinch.endedThisFrame).toBe(true);
+    expect(onRelease.openPalm.active).toBe(false);
 
-    // 2. In-progress praying ignores double pinch even if both hands pinch while staying close
-    const prayingDetector = new SpatialGestureDetector();
-    const startPraying = createPrayingHands(0.5, 0.6, 0.06);
-    const p0 = prayingDetector.update(startPraying, DEFAULT_PIANO_BOX, 0);
-    expect(p0.praying.active).toBe(true);
+    // 2. Two-hand pinch overrides an in-progress open palm hold and enters double pinch after debounce
+    const palmDetector = new SpatialGestureDetector();
+    const singlePalm = createSpatialHand({
+      id: 'Right',
+      posture: 'openPalm',
+      palmX: 0.5,
+      palmY: 0.55,
+    });
+    const palmStart = palmDetector.update([singlePalm], DEFAULT_PIANO_BOX, 0);
+    expect(palmStart.openPalm.active).toBe(true);
 
-    const closePinchPraying = [
-      createSpatialHand({
-        id: 'Left',
-        wristX: 0.47,
-        wristY: 0.6,
-        pinching: true,
-      }),
-      createSpatialHand({
-        id: 'Right',
-        wristX: 0.53,
-        wristY: 0.6,
-        pinching: true,
-      }),
-    ];
-    const pMid = prayingDetector.update(closePinchPraying, DEFAULT_PIANO_BOX, 300);
-    expect(pMid.praying.active).toBe(true);
-    expect(pMid.doublePinch.active).toBe(false);
+    const switchToPinch = palmDetector.update(pinchPair, DEFAULT_PIANO_BOX, 200);
+    expect(switchToPinch.openPalm.active).toBe(false);
+    expect(switchToPinch.openPalm.progress).toBe(0);
 
-    const pDone = prayingDetector.update(
-      closePinchPraying,
+    const pinchEngaged = palmDetector.update(
+      pinchPair,
       DEFAULT_PIANO_BOX,
-      DEFAULT_PRAYING_HOLD_MS,
+      200 + DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
     );
-    expect(pDone.praying.confirmedThisFrame).toBe(true);
-    expect(pDone.doublePinch.active).toBe(false);
+    expect(pinchEngaged.doublePinch.active).toBe(true);
+    expect(pinchEngaged.openPalm.active).toBe(false);
   });
 });
