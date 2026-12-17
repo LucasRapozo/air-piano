@@ -28,7 +28,7 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 - **Áudio realista e efeitos:** `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (Rhodes), Synth Pad, `Tone.Reverb` contínuo e 4 temas visuais (`Ocean`, `Amber`, `Violet`, `Emerald`).
 - **HUD flutuante operável por mouse ou gestos:** seleção por *hover dwell* com anel de progresso ou confirmação rápida por pinça.
 - **Inteligência musical (`tonal`):** guia visual de escalas enarmônico diretamente nas teclas (`Maior`, `Menor`, `Pent. Maior`, `Pent. Menor`, `Blues`) e detector de acordes em tempo real.
-- **Gravação local e Web MIDI:** exportação otimizada de **Vídeo + Áudio** (`≤ 720p @ 24 FPS` em `.mp4` H.264/AAC ou `.webm` H.264/VP8 com *timeslice* de `1s`) ou **Somente Áudio** via `MediaRecorder` e envio de notas para DAWs/sintetizadores via **Web MIDI API** com opção de mutar o áudio local.
+- **Gravação local e Web MIDI:** exportação em **Vídeo + Áudio** ou **Somente Áudio** via **WebCodecs (`H.264` + `AAC`) + `mp4-muxer` em Web Worker** com captura PCM contínua via `AudioWorklet` (sincronia A/V exata desde o silêncio inicial em `.mp4` *fast-start* até `≤ 720p @ 30 FPS`), fallback automático para `MediaRecorder` com oscilador *keep-alive*, e envio de notas para DAWs/sintetizadores via **Web MIDI API** com opção de mutar o áudio local.
 
 ## Gestos & Controles
 
@@ -42,11 +42,11 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 
 ## Compatibilidade de Navegadores
 
-| Navegador / Plataforma | Webcam + MediaPipe + Áudio (`Tone.js`) | Gravação Local (`MediaRecorder`) | Saída Web MIDI |
+| Navegador / Plataforma | Webcam + MediaPipe + Áudio (`Tone.js`) | Gravação Local (WebCodecs MP4 / `MediaRecorder`) | Saída Web MIDI |
 | :--- | :--- | :--- | :--- |
-| **Google Chrome / Edge / Brave (Desktop)** | Suporte completo | Suporte completo (`.mp4` H.264/AAC ou `.webm` H.264/VP8 + Opus) | Suporte completo (`requestMIDIAccess`) |
-| **Firefox (Desktop)** | Suporte completo | Suporte completo (`.webm` / `.ogg`) | Indisponível na maioria das builds padrão (degradação graciosa no HUD) |
-| **Safari (macOS / iOS)** | Webcam e áudio suportados | Suporte parcial conforme versão do Safari | Não suportado nativamente (mensagem informativa no HUD) |
+| **Google Chrome / Edge / Brave (Desktop)** | Suporte completo | Suporte completo via WebCodecs + `mp4-muxer` em Worker (`.mp4` H.264/AAC com captura PCM `AudioWorklet`) e fallback `MediaRecorder` | Suporte completo (`requestMIDIAccess`) |
+| **Firefox (Desktop)** | Suporte completo | Fallback automático via `MediaRecorder` com *keep-alive* (`.webm` / `.ogg`) | Indisponível na maioria das builds padrão (degradação graciosa no HUD) |
+| **Safari (macOS / iOS)** | Webcam e áudio suportados | Suporte via fallback `MediaRecorder` / MP4 conforme suporte do Safari | Não suportado nativamente (mensagem informativa no HUD) |
 
 > **Nota:** Webcams exigem contexto seguro (`https://` em produção ou `http://localhost` durante desenvolvimento local).
 
