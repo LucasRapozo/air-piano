@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PIANO_BOX, buildKeyboardLayout, clampPianoBox, hitTestKey } from '@/core/piano';
+import {
+  DEFAULT_PIANO_BOX,
+  MAX_PIANO_BOX_WIDTH,
+  PIANO_BOX_HORIZONTAL_MARGIN,
+  buildKeyboardLayout,
+  clampPianoBox,
+  hitTestKey,
+} from '@/core/piano';
 
 describe('keyboardLayout', () => {
   it('builds a 2-octave layout (C3 to C5) with 15 white and 10 black keys', () => {
@@ -58,10 +65,13 @@ describe('keyboardLayout', () => {
 
   it('clamps overflowing PianoBox values so all keys remain within normalized screen bounds', () => {
     const clamped = clampPianoBox({ cx: 0.98, cy: 0.02, w: 0.5, h: 0.4 });
-    expect(clamped.cx - clamped.w / 2).toBeGreaterThanOrEqual(0);
-    expect(clamped.cx + clamped.w / 2).toBeLessThanOrEqual(1);
+    expect(clamped.cx - clamped.w / 2).toBeGreaterThanOrEqual(PIANO_BOX_HORIZONTAL_MARGIN - 1e-9);
+    expect(clamped.cx + clamped.w / 2).toBeLessThanOrEqual(1 - PIANO_BOX_HORIZONTAL_MARGIN + 1e-9);
     expect(clamped.cy - clamped.h / 2).toBeGreaterThanOrEqual(0);
     expect(clamped.cy + clamped.h / 2).toBeLessThanOrEqual(1);
+
+    const wideClamped = clampPianoBox({ cx: 0.5, cy: 0.5, w: 1.4, h: 0.3 });
+    expect(wideClamped.w).toBeCloseTo(MAX_PIANO_BOX_WIDTH, 6);
 
     const keys = buildKeyboardLayout(
       { cx: -0.2, cy: 1.3, w: 1.4, h: 0.4 },
@@ -69,9 +79,9 @@ describe('keyboardLayout', () => {
     );
 
     for (const key of keys) {
-      expect(key.x).toBeGreaterThanOrEqual(-1e-9);
+      expect(key.x).toBeGreaterThanOrEqual(PIANO_BOX_HORIZONTAL_MARGIN - 1e-9);
       expect(key.y).toBeGreaterThanOrEqual(-1e-9);
-      expect(key.x + key.w).toBeLessThanOrEqual(1 + 1e-9);
+      expect(key.x + key.w).toBeLessThanOrEqual(1 - PIANO_BOX_HORIZONTAL_MARGIN + 1e-9);
       expect(key.y + key.h).toBeLessThanOrEqual(1 + 1e-9);
     }
   });

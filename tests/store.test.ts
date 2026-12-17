@@ -176,7 +176,7 @@ describe('usePianoStore', () => {
 
     setPianoBox({ cx: 0.99, cy: -0.2, w: 0.5, h: 0.3 });
     expect(usePianoStore.getState().pianoBox).toEqual({
-      cx: 0.75,
+      cx: 0.73,
       cy: 0.15,
       w: 0.5,
       h: 0.3,

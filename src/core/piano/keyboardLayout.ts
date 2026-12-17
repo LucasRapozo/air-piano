@@ -30,6 +30,9 @@ export const DEFAULT_PIANO_BOX: PianoBox = {
   h: 0.28,
 };
 
+export const PIANO_BOX_HORIZONTAL_MARGIN = 0.02;
+export const MAX_PIANO_BOX_WIDTH = 1 - PIANO_BOX_HORIZONTAL_MARGIN * 2;
+
 const MIN_BOX_WIDTH = 0.1;
 const MIN_BOX_HEIGHT = 0.08;
 const BLACK_KEY_WIDTH_RATIO = 0.62;
@@ -65,9 +68,13 @@ export function clampPianoBox(box: PianoBox): PianoBox {
   const rawCx = Number.isFinite(box.cx) ? box.cx : DEFAULT_PIANO_BOX.cx;
   const rawCy = Number.isFinite(box.cy) ? box.cy : DEFAULT_PIANO_BOX.cy;
 
-  const w = clamp(rawW, MIN_BOX_WIDTH, 1);
+  const w = clamp(rawW, MIN_BOX_WIDTH, MAX_PIANO_BOX_WIDTH);
   const h = clamp(rawH, MIN_BOX_HEIGHT, 1);
-  const cx = clamp(rawCx, w / 2, 1 - w / 2);
+  const cx = clamp(
+    rawCx,
+    PIANO_BOX_HORIZONTAL_MARGIN + w / 2,
+    1 - PIANO_BOX_HORIZONTAL_MARGIN - w / 2,
+  );
   const cy = clamp(rawCy, h / 2, 1 - h / 2);
 
   return { cx, cy, w, h };
