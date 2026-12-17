@@ -20,21 +20,23 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 ## Funcionalidades (v1.0)
 
 - **Visão computacional para 2 mãos:** rastreamento via `@mediapipe/tasks-vision` (`HandLandmarker`) sobre canvas *offscreen* reduzido (`<= 640 px`) para manter FPS fluido mesmo em notebooks sem GPU dedicada, preservando a nitidez HD do Canvas principal.
-- **Toque confiável (Frontal e De Cima):** suavização adaptativa com `OneEuroFilter`, modo **Frontal** com velocidade vertical relativa ao pulso (`vy_rel = vy_tip - vy_wrist`) e modo **De Cima (Mesa)** combinando flexão 2D e profundidade relativa (`vz_rel`), com sensibilidade calibrável e prioridade de colisão para teclas pretas.
-- **Controle espacial no ar:**
+- **Toque confiável (Frontal e De Cima):** suavização adaptativa com `OneEuroFilter`, modo **Frontal** com velocidade vertical relativa ao pulso (`vy_rel = vy_tip - vy_wrist`) e modo **De Cima (Mesa)** com detecção em 2 fases sobre o plano 3D da palma (`worldLandmarks`: levantar o dedo arma o indicador visual e bater na mesa dispara a nota), com sensibilidade calibrável e prioridade de colisão para teclas pretas.
+- **Controle espacial e trava de layout:**
   - **Pinça Dupla em sinal OK (👌👌)** (polegar + indicador fechados e 3 dedos livres estendidos) com ganho de escala para mover e redimensionar o piano de ponta a ponta mantendo as mãos na zona segura da câmera.
+  - Botão externo **Travar Layout** (ou atalho de teclado `L`) para congelar posição e tamanho do teclado durante a execução ou gravação.
   - Visualização opcional do **esqueleto anatômico de 21 pontos** sobre o vídeo no Canvas.
 - **Áudio realista e efeitos:** `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (Rhodes), Synth Pad, `Tone.Reverb` contínuo e 4 temas visuais (`Ocean`, `Amber`, `Violet`, `Emerald`).
 - **HUD flutuante operável por mouse ou gestos:** seleção por *hover dwell* com anel de progresso ou confirmação rápida por pinça.
 - **Inteligência musical (`tonal`):** guia visual de escalas enarmônico diretamente nas teclas (`Maior`, `Menor`, `Pent. Maior`, `Pent. Menor`, `Blues`) e detector de acordes em tempo real.
-- **Gravação local e Web MIDI:** exportação de **Vídeo + Áudio** ou **Somente Áudio** em `.webm`/`.ogg` via `MediaRecorder` e envio de notas para DAWs/sintetizadores via **Web MIDI API** com opção de mutar o áudio local.
+- **Gravação local e Web MIDI:** exportação otimizada de **Vídeo + Áudio** (`≤ 720p @ 24 FPS` em `.mp4` H.264/AAC ou `.webm` H.264/VP8 com *timeslice* de `1s`) ou **Somente Áudio** via `MediaRecorder` e envio de notas para DAWs/sintetizadores via **Web MIDI API** com opção de mutar o áudio local.
 
 ## Gestos & Controles
 
 | Ação | Como Executar | Resultado |
 | :--- | :--- | :--- |
-| **Tocar uma nota** | No modo **Frontal**, desça rapidamente o dedo sobre a tecla; no modo **De Cima (Mesa)**, flexione/aperte o dedo em direção à mesa | Dispara a nota (e envia via MIDI se conectado) com destaque visual |
-| **Mover e redimensionar** | Faça **Pinça Dupla em sinal OK (👌👌)** (polegar + indicador unidos e 3 dedos estendidos nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela) |
+| **Tocar uma nota** | No modo **Frontal**, desça rapidamente o dedo sobre a tecla; no modo **De Cima (Mesa)**, levante o dedo para armar (anel ao redor da ponta) e bata de volta na mesa | Dispara a nota no impacto (e envia via MIDI se conectado) com destaque visual |
+| **Mover e redimensionar** | Faça **Pinça Dupla em sinal OK (👌👌)** (polegar + indicador unidos e 3 dedos estendidos nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela), salvo se o layout estiver travado |
+| **Travar / destravar layout** | Clique em **Travar Layout** no canto inferior direito ou pressione a tecla `L` | Bloqueia/desbloqueia ajustes por pinça dupla sem interromper o toque |
 | **Navegar no menu por gestos** | Aponte o dedo indicador sobre um botão (`700 ms`) ou faça pinça rápida | Aciona botões e controles do HUD sem usar o mouse |
 | **Orientação, Esqueleto & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Frontal / De Cima`, `Espelhar Horizontal`, `Inverter Vertical`, `Inverter Piano`, `Esqueleto 21 pts`) | Adapta o piano entre `C1` e `C6` para câmera frontal, traseira ou *overhead* (mesa), mantendo o teclado sempre em pé |
 
@@ -42,7 +44,7 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 
 | Navegador / Plataforma | Webcam + MediaPipe + Áudio (`Tone.js`) | Gravação Local (`MediaRecorder`) | Saída Web MIDI |
 | :--- | :--- | :--- | :--- |
-| **Google Chrome / Edge / Brave (Desktop)** | Suporte completo | Suporte completo (`.webm` VP8/VP9 + Opus) | Suporte completo (`requestMIDIAccess`) |
+| **Google Chrome / Edge / Brave (Desktop)** | Suporte completo | Suporte completo (`.mp4` H.264/AAC ou `.webm` H.264/VP8 + Opus) | Suporte completo (`requestMIDIAccess`) |
 | **Firefox (Desktop)** | Suporte completo | Suporte completo (`.webm` / `.ogg`) | Indisponível na maioria das builds padrão (degradação graciosa no HUD) |
 | **Safari (macOS / iOS)** | Webcam e áudio suportados | Suporte parcial conforme versão do Safari | Não suportado nativamente (mensagem informativa no HUD) |
 
