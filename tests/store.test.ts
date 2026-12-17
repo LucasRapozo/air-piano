@@ -43,6 +43,7 @@ describe('usePianoStore', () => {
     expect(state.scaleType).toBe('off');
     expect(state.detectedChord).toEqual({ symbol: null, notes: [] });
     expect(state.pianoBox).toEqual(DEFAULT_PIANO_BOX);
+    expect(state.layoutLocked).toBe(false);
     expect(state.recordingMode).toBe('video');
     expect(state.isRecording).toBe(false);
     expect(state.recordingStartedAt).toBeNull();
@@ -116,6 +117,8 @@ describe('usePianoStore', () => {
       setTouchMode,
       setShowHandSkeleton,
       toggleShowHandSkeleton,
+      setLayoutLocked,
+      toggleLayoutLocked,
       setMenuGestureEnabled,
       toggleMenuGestureEnabled,
       setMuteLocalAudio,
@@ -151,6 +154,11 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().showHandSkeleton).toBe(true);
     toggleShowHandSkeleton();
     expect(usePianoStore.getState().showHandSkeleton).toBe(false);
+
+    setLayoutLocked(true);
+    expect(usePianoStore.getState().layoutLocked).toBe(true);
+    toggleLayoutLocked();
+    expect(usePianoStore.getState().layoutLocked).toBe(false);
 
     setMenuGestureEnabled(false);
     expect(usePianoStore.getState().menuGestureEnabled).toBe(false);
@@ -335,6 +343,7 @@ describe('usePianoStore', () => {
     store.setScaleType('blues');
     store.setDetectedChord({ symbol: 'G7', notes: ['G3', 'B3', 'D4', 'F4'] });
     store.setPianoBox({ cx: 0.4, cy: 0.5, w: 0.5, h: 0.2 });
+    store.setLayoutLocked(true);
     store.setRecordingMode('audio');
     store.setRecordingState(true, 999);
     store.setMidiSupported(true);
@@ -365,6 +374,7 @@ describe('usePianoStore', () => {
       scaleType: resetState.scaleType,
       detectedChord: resetState.detectedChord,
       pianoBox: resetState.pianoBox,
+      layoutLocked: resetState.layoutLocked,
       recordingMode: resetState.recordingMode,
       isRecording: resetState.isRecording,
       recordingStartedAt: resetState.recordingStartedAt,

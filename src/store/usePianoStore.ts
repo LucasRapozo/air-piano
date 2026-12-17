@@ -32,6 +32,7 @@ export interface PianoConfig {
   scaleType: ScaleType;
   detectedChord: DetectedChord;
   pianoBox: PianoBox;
+  layoutLocked: boolean;
   recordingMode: RecordingMode;
   isRecording: boolean;
   recordingStartedAt: number | null;
@@ -69,6 +70,8 @@ export interface PianoActions {
   setDetectedChord: (chord: DetectedChord) => void;
   setPianoBox: (box: PianoBox) => void;
   resetPianoBox: () => void;
+  setLayoutLocked: (layoutLocked: boolean) => void;
+  toggleLayoutLocked: () => void;
   setRecordingMode: (recordingMode: RecordingMode) => void;
   setRecordingState: (isRecording: boolean, startedAt?: number | null) => void;
   setMidiSupported: (midiSupported: boolean) => void;
@@ -108,6 +111,7 @@ export const DEFAULT_PIANO_CONFIG: PianoConfig = {
   scaleType: 'off',
   detectedChord: { symbol: null, notes: [] },
   pianoBox: { ...DEFAULT_PIANO_BOX },
+  layoutLocked: false,
   recordingMode: 'video',
   isRecording: false,
   recordingStartedAt: null,
@@ -188,6 +192,8 @@ export const usePianoStore = create<PianoStore>((set) => ({
     }),
   setPianoBox: (box) => set({ pianoBox: clampPianoBox(box) }),
   resetPianoBox: () => set({ pianoBox: { ...DEFAULT_PIANO_BOX } }),
+  setLayoutLocked: (layoutLocked) => set({ layoutLocked }),
+  toggleLayoutLocked: () => set((state) => ({ layoutLocked: !state.layoutLocked })),
   setRecordingMode: (recordingMode) => set({ recordingMode }),
   setRecordingState: (isRecording, startedAt) =>
     set({
