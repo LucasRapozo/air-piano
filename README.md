@@ -20,10 +20,10 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 ## Funcionalidades (v1.0)
 
 - **Visão computacional para 2 mãos:** rastreamento via `@mediapipe/tasks-vision` (`HandLandmarker`) sobre canvas *offscreen* reduzido (`<= 640 px`) para manter FPS fluido mesmo em notebooks sem GPU dedicada, preservando a nitidez HD do Canvas principal.
-- **Toque confiável relativo ao pulso:** suavização adaptativa com `OneEuroFilter` + cálculo de velocidade vertical relativa ao pulso (`vy_rel = vy_tip - vy_wrist`) com sensibilidade calibrável e prioridade de colisão para teclas pretas.
+- **Toque confiável (Frontal e De Cima):** suavização adaptativa com `OneEuroFilter`, modo **Frontal** com velocidade vertical relativa ao pulso (`vy_rel = vy_tip - vy_wrist`) e modo **De Cima (Mesa)** combinando flexão 2D e profundidade relativa (`vz_rel`), com sensibilidade calibrável e prioridade de colisão para teclas pretas.
 - **Controle espacial no ar:**
-  - **Palma Aberta (✋)** com 1 mão parada para centralizar/ancorar o teclado sem problemas de oclusão.
-  - **Pinça Dupla** com ganho de escala para mover e redimensionar o piano de ponta a ponta mantendo as mãos na zona segura da câmera.
+  - **Pinça Dupla em sinal OK (👌👌)** (polegar + indicador fechados e 3 dedos livres estendidos) com ganho de escala para mover e redimensionar o piano de ponta a ponta mantendo as mãos na zona segura da câmera.
+  - Visualização opcional do **esqueleto anatômico de 21 pontos** sobre o vídeo no Canvas.
 - **Áudio realista e efeitos:** `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (Rhodes), Synth Pad, `Tone.Reverb` contínuo e 4 temas visuais (`Ocean`, `Amber`, `Violet`, `Emerald`).
 - **HUD flutuante operável por mouse ou gestos:** seleção por *hover dwell* com anel de progresso ou confirmação rápida por pinça.
 - **Inteligência musical (`tonal`):** guia visual de escalas enarmônico diretamente nas teclas (`Maior`, `Menor`, `Pent. Maior`, `Pent. Menor`, `Blues`) e detector de acordes em tempo real.
@@ -33,11 +33,10 @@ Piano virtual espacial **100% client-side** controlado por visão computacional 
 
 | Ação | Como Executar | Resultado |
 | :--- | :--- | :--- |
-| **Tocar uma nota** | Desça rapidamente o dedo sobre uma tecla no quadro | Dispara a nota (e envia via MIDI se conectado) com destaque visual |
-| **Centralizar / Ancorar piano** | Segure **1 mão em Palma Aberta (✋)** parada por `750 ms` | Centraliza a *bounding box* do piano na posição da palma |
-| **Mover e redimensionar** | Faça **Pinça Dupla** (polegar + indicador nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela) |
+| **Tocar uma nota** | No modo **Frontal**, desça rapidamente o dedo sobre a tecla; no modo **De Cima (Mesa)**, flexione/aperte o dedo em direção à mesa | Dispara a nota (e envia via MIDI se conectado) com destaque visual |
+| **Mover e redimensionar** | Faça **Pinça Dupla em sinal OK (👌👌)** (polegar + indicador unidos e 3 dedos estendidos nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela) |
 | **Navegar no menu por gestos** | Aponte o dedo indicador sobre um botão (`700 ms`) ou faça pinça rápida | Aciona botões e controles do HUD sem usar o mouse |
-| **Orientação & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Espelhar Horizontal`, `Inverter Vertical`, `Inverter Piano`) | Adapta o piano entre `C1` e `C6` para câmera frontal, traseira ou *overhead* (mesa), mantendo o teclado sempre em pé |
+| **Orientação, Esqueleto & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Frontal / De Cima`, `Espelhar Horizontal`, `Inverter Vertical`, `Inverter Piano`, `Esqueleto 21 pts`) | Adapta o piano entre `C1` e `C6` para câmera frontal, traseira ou *overhead* (mesa), mantendo o teclado sempre em pé |
 
 ## Compatibilidade de Navegadores
 

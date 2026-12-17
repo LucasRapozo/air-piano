@@ -16,7 +16,7 @@ O **Air Piano** é uma aplicação web 100% *client-side* que transforma a webca
 ```mermaid
 flowchart LR
     A[Webcam HD] --> B["Vision: Offscreen <= 640px + HandLandmarker"]
-    B --> C["Gestures: OneEuroFilter + Palma Aberta / Pinça / Toque"]
+    B --> C["Gestures: OneEuroFilter + Pinça OK Dupla / Toque (Frontal | Overhead)"]
     C --> D[Piano: Layout Normalizado & Hit-Test]
     D --> E[Music: Escalas & Acordes]
     D --> F[Audio: Tone.Sampler / PolySynth + Reverb]
@@ -38,13 +38,13 @@ flowchart LR
 | Camada | Diretório | Responsabilidade |
 | :--- | :--- | :--- |
 | **Visão** | `src/core/vision/` | Gerencia webcam (`getUserMedia`), reduz frames proporcionalmente em canvas *offscreen* reutilizável (`computeInferenceDimensions`) e executa `HandLandmarker` (`GPU` com fallback para `CPU`, até 2 mãos). |
-| **Gestos** | `src/core/gestures/` | Suavização adaptativa (`OneEuroFilter`), toque por velocidade vertical relativa ao pulso, ancoragem por **Palma Aberta (✋)** estável de 1 mão, redimensionamento por **Pinça Dupla** com ganho de escala e navegação por gestos no HUD (`MenuGestureController`). |
+| **Gestos** | `src/core/gestures/` | Suavização adaptativa (`OneEuroFilter`), detecção de toque nos modos **Frontal** (`vy_rel` ao pulso) e **De Cima / Overhead** (flexão 2D normalizada + `vz_rel`), mover/redimensionar por **Pinça Dupla em sinal OK (👌👌)** com ganho de escala e navegação por gestos no HUD (`MenuGestureController`). |
 | **Geometria do Piano** | `src/core/piano/` | Cálculo da *bounding box* normalizada (margem lateral `0.02`, largura até `0.96`), geração de 1 ou 2 oitavas (`C1`–`C6`), inversão grave/agudo e *hit-test* com prioridade absoluta para teclas pretas. |
 | **Teoria Musical** | `src/core/music/` | Wrapper sobre `tonal` com correspondência enarmônica por croma para destaque de escalas no teclado e detector de acordes por janela temporal (`ChordDetector`). |
 | **Áudio** | `src/core/audio/` | `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (`Chorus`) e Synth Pad, conectados a `Tone.Reverb` contínuo, controle independente de mute local e `MediaStreamAudioDestinationNode` para captura. |
 | **MIDI** | `src/core/midi/` | Integração opcional com a Web MIDI API (`Note On` / `Note Off`), detecção automática de portas via `onstatechange`, troca segura de saída e limpeza de notas ativas no `dispose()`. |
 | **Gravação** | `src/core/recorder/` | Gravação local via `MediaRecorder` nos modos **Vídeo + Áudio** (`canvas.captureStream(30)` + trilha de áudio clonada) e **Somente Áudio**, com negociação de MIME types e download direto. |
-| **Renderização** | `src/renderer/` | Loop `requestAnimationFrame` em Canvas 2D (`canvasRenderer.ts`), 4 paletas de tema (`themes.ts`), normalização unificada de orientação da câmera (`mirrorCamera` + `flipCameraVertical` mantendo teclas e HUD sempre em pé), cache de geometria do menu (`MutationObserver` + resize + TTL) para evitar leituras síncronas de DOM a 60 FPS e cálculo suavizado de FPS. |
+| **Renderização** | `src/renderer/` | Loop `requestAnimationFrame` em Canvas 2D (`canvasRenderer.ts`), sobreposição opcional das 21 conexões anatômicas da mão (`showHandSkeleton`), 4 paletas de tema (`themes.ts`), normalização unificada de orientação da câmera (`mirrorCamera` + `flipCameraVertical` mantendo teclas e HUD sempre em pé), cache de geometria do menu (`MutationObserver` + resize + TTL) para evitar leituras síncronas de DOM a 60 FPS e cálculo suavizado de FPS. |
 | **Estado Compartilhado** | `src/store/` | Store Zustand lida de forma síncrona (`getState()`) pelo loop em tempo real e assinada de forma reativa pela UI apenas em eventos discretos. |
 | **Interface (HUD)** | `src/ui/` | Menu flutuante recolhível (`FloatingMenu.tsx`), badge de acorde em tempo real (`ChordBadge.tsx`) e indicador/timer de gravação (`RecordingBadge.tsx`) em React + Tailwind CSS. |
 
