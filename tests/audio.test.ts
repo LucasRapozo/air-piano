@@ -1,0 +1,334 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AudioEngine, type AudioSamplerStatus } from '@/core/audio';
+
+const toneMocks = vi.hoisted(() => {
+  class MockSynth {}
+  class MockFMSynth {}
+
+  interface MockReverbInstance {
+    wet: { value: number };
+    ready: Promise<void>;
+    options: Record<string, unknown>;
+    toDestination: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockChorusInstance {
+    options: Record<string, unknown>;
+    connect: ReturnType<typeof vi.fn>;
+    start: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockPolySynthInstance {
+    voice: unknown;
+    options: Record<string, unknown>;
+    maxPolyphony: number;
+    volume: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    triggerAttackRelease: ReturnType<typeof vi.fn>;
+    releaseAll: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockSamplerInstance {
+    options: {
+      onload?: () => void;
+      onerror?: (error: Error) => void;
+      [key: string]: unknown;
+    };
+    volume: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    triggerAttackRelease: ReturnType<typeof vi.fn>;
+    releaseAll: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+  }
+
+  const state = {
+    start: vi.fn(async () => undefined),
+    reverbInstances: [] as MockReverbInstance[],
+    chorusInstances: [] as MockChorusInstance[],
+    polySynthInstances: [] as MockPolySynthInstance[],
+    samplerInstances: [] as MockSamplerInstance[],
+    throwOnSamplerTrigger: false,
+    reset() {
+      this.start.mockClear();
+      this.reverbInstances.length = 0;
+      this.chorusInstances.length = 0;
+      this.polySynthInstances.length = 0;
+      this.samplerInstances.length = 0;
+      this.throwOnSamplerTrigger = false;
+    },
+  };
+
+  class MockReverb implements MockReverbInstance {
+    wet: { value: number };
+    ready = Promise.resolve();
+    options: Record<string, unknown>;
+    toDestination = vi.fn(() => this);
+    connect = vi.fn(() => this);
+    dispose = vi.fn(() => this);
+
+    constructor(options: { decay?: number; wet?: number } = {}) {
+      this.options = options;
+      this.wet = { value: options.wet ?? 1 };
+      state.reverbInstances.push(this);
+    }
+  }
+
+  class MockChorus implements MockChorusInstance {
+    options: Record<string, unknown>;
+    connect = vi.fn(() => this);
+    start = vi.fn(() => this);
+    dispose = vi.fn(() => this);
+
+    constructor(options: Record<string, unknown> = {}) {
+      this.options = options;
+      state.chorusInstances.push(this);
+    }
+  }
+
+  class MockPolySynth implements MockPolySynthInstance {
+    voice: unknown;
+    options: Record<string, unknown>;
+    maxPolyphony = 32;
+    volume = { value: 0 };
+    connect = vi.fn(() => this);
+    triggerAttackRelease = vi.fn(() => this);
+    releaseAll = vi.fn(() => this);
+    dispose = vi.fn(() => this);
+
+    constructor(voice?: unknown, options: Record<string, unknown> = {}) {
+      this.voice = voice;
+      this.options = options;
+      state.polySynthInstances.push(this);
+    }
+  }
+
+  class MockSampler implements MockSamplerInstance {
+    options: {
+      onload?: () => void;
+      onerror?: (error: Error) => void;
+      [key: string]: unknown;
+    };
+    volume = { value: 0 };
+    connect = vi.fn(() => this);
+    triggerAttackRelease = vi.fn(() => {
+      if (state.throwOnSamplerTrigger) {
+        throw new Error('Sample buffer unavailable');
+      }
+      return this;
+    });
+    releaseAll = vi.fn(() => this);
+    dispose = vi.fn(() => this);
+
+    constructor(options: MockSamplerInstance['options'] = {}) {
+      this.options = options;
+      state.samplerInstances.push(this);
+    }
+  }
+
+  return {
+    state,
+    MockSynth,
+    MockFMSynth,
+    MockReverb,
+    MockChorus,
+    MockPolySynth,
+    MockSampler,
+  };
+});
+
+vi.mock('tone', () => ({
+  start: toneMocks.state.start,
+  Synth: toneMocks.MockSynth,
+  FMSynth: toneMocks.MockFMSynth,
+  Reverb: toneMocks.MockReverb,
+  Chorus: toneMocks.MockChorus,
+  PolySynth: toneMocks.MockPolySynth,
+  Sampler: toneMocks.MockSampler,
+}));
+
+describe('AudioEngine', () => {
+  beforeEach(() => {
+    toneMocks.state.reset();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('unlocks audio, sets loading status, and immediately uses fallback synth before sampler loads', async () => {
+    const statuses: AudioSamplerStatus[] = [];
+    const engine = new AudioEngine({
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    await engine.unlock();
+
+    expect(toneMocks.state.start).toHaveBeenCalledTimes(1);
+    expect(toneMocks.state.reverbInstances).toHaveLength(1);
+    expect(toneMocks.state.polySynthInstances).toHaveLength(3);
+    expect(toneMocks.state.samplerInstances).toHaveLength(1);
+    expect(statuses).toEqual(['loading']);
+    expect(engine.getSamplerStatus()).toBe('loading');
+
+    engine.triggerNote('C4');
+    const fallbackSynth = toneMocks.state.polySynthInstances[0];
+    const sampler = toneMocks.state.samplerInstances[0];
+    expect(fallbackSynth?.triggerAttackRelease).toHaveBeenCalledTimes(1);
+    expect(fallbackSynth?.triggerAttackRelease).toHaveBeenCalledWith(
+      'C4',
+      0.45,
+      undefined,
+      expect.any(Number),
+    );
+    expect(sampler?.triggerAttackRelease).not.toHaveBeenCalled();
+
+    engine.dispose();
+  });
+
+  it('routes classic notes to Tone.Sampler once onload resolves', async () => {
+    const statuses: AudioSamplerStatus[] = [];
+    const engine = new AudioEngine({
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    await engine.unlock();
+    const sampler = toneMocks.state.samplerInstances[0];
+    const fallbackSynth = toneMocks.state.polySynthInstances[0];
+    expect(sampler).toBeDefined();
+
+    sampler?.options.onload?.();
+    expect(statuses).toEqual(['loading', 'ready']);
+    expect(engine.getSamplerStatus()).toBe('ready');
+
+    engine.triggerNote('E4');
+    expect(sampler?.triggerAttackRelease).toHaveBeenCalledWith(
+      'E4',
+      0.75,
+      undefined,
+      expect.any(Number),
+    );
+    expect(fallbackSynth?.triggerAttackRelease).not.toHaveBeenCalled();
+
+    engine.dispose();
+  });
+
+  it('falls back gracefully on sampler onerror or timeout without unhandled errors', async () => {
+    vi.useFakeTimers();
+
+    const statuses: AudioSamplerStatus[] = [];
+    const errorEngine = new AudioEngine({
+      onStatusChange: (status) => statuses.push(status),
+    });
+    await errorEngine.unlock();
+
+    const errorSampler = toneMocks.state.samplerInstances[0];
+    const errorFallback = toneMocks.state.polySynthInstances[0];
+
+    errorSampler?.options.onerror?.(new Error('Network offline'));
+    expect(statuses).toEqual(['loading', 'fallback']);
+
+    errorEngine.triggerNote('G4');
+    expect(errorFallback?.triggerAttackRelease).toHaveBeenCalledTimes(1);
+    errorEngine.dispose();
+
+    toneMocks.state.reset();
+    const timeoutStatuses: AudioSamplerStatus[] = [];
+    const timeoutEngine = new AudioEngine({
+      samplerTimeoutMs: 5000,
+      onStatusChange: (status) => timeoutStatuses.push(status),
+    });
+    await timeoutEngine.unlock();
+
+    vi.advanceTimersByTime(5000);
+    expect(timeoutStatuses).toEqual(['loading', 'fallback']);
+
+    // Late onload after timeout is ignored
+    toneMocks.state.samplerInstances[0]?.options.onload?.();
+    expect(timeoutEngine.getSamplerStatus()).toBe('fallback');
+
+    timeoutEngine.triggerNote('A4');
+    expect(toneMocks.state.polySynthInstances[0]?.triggerAttackRelease).toHaveBeenCalledTimes(1);
+    timeoutEngine.dispose();
+  });
+
+  it('switches between classic, electric FM, and synth pad presets', async () => {
+    const engine = new AudioEngine();
+    await engine.unlock();
+    toneMocks.state.samplerInstances[0]?.options.onload?.();
+
+    const electricSynth = toneMocks.state.polySynthInstances[1];
+    const synthPad = toneMocks.state.polySynthInstances[2];
+    expect(electricSynth?.voice).toBe(toneMocks.MockFMSynth);
+    expect(toneMocks.state.chorusInstances).toHaveLength(1);
+
+    engine.syncConfig({ preset: 'electric', reverbOn: true, reverbWet: 0.35 });
+    engine.triggerNote('D4');
+    expect(electricSynth?.triggerAttackRelease).toHaveBeenCalledWith(
+      'D4',
+      0.55,
+      undefined,
+      expect.any(Number),
+    );
+
+    engine.syncConfig({ preset: 'synth', reverbOn: true, reverbWet: 0.35 });
+    engine.triggerNote('F4');
+    expect(synthPad?.triggerAttackRelease).toHaveBeenCalledWith(
+      'F4',
+      0.7,
+      undefined,
+      expect.any(Number),
+    );
+
+    engine.dispose();
+  });
+
+  it('updates continuous reverbWet on the existing Reverb node and honors reverbOn toggle', async () => {
+    const engine = new AudioEngine({
+      initialConfig: { preset: 'classic', reverbOn: true, reverbWet: 0.35 },
+    });
+    await engine.unlock();
+
+    const reverb = toneMocks.state.reverbInstances[0];
+    expect(reverb?.wet.value).toBe(0.35);
+
+    engine.syncConfig({ preset: 'classic', reverbOn: true, reverbWet: 0.72 });
+    expect(toneMocks.state.reverbInstances).toHaveLength(1);
+    expect(reverb?.wet.value).toBe(0.72);
+
+    engine.syncConfig({ preset: 'classic', reverbOn: false, reverbWet: 0.72 });
+    expect(reverb?.wet.value).toBe(0);
+
+    engine.syncConfig({ preset: 'classic', reverbOn: true, reverbWet: 0.5 });
+    expect(reverb?.wet.value).toBe(0.5);
+    expect(toneMocks.state.reverbInstances).toHaveLength(1);
+
+    engine.dispose();
+  });
+
+  it('disposes all audio nodes and resets status to idle', async () => {
+    const statuses: AudioSamplerStatus[] = [];
+    const engine = new AudioEngine({
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    await engine.unlock();
+    engine.dispose();
+
+    expect(engine.isUnlocked()).toBe(false);
+    expect(engine.getSamplerStatus()).toBe('idle');
+    expect(statuses).toEqual(['loading', 'idle']);
+
+    for (const synth of toneMocks.state.polySynthInstances) {
+      expect(synth.releaseAll).toHaveBeenCalledTimes(1);
+      expect(synth.dispose).toHaveBeenCalledTimes(1);
+    }
+    expect(toneMocks.state.samplerInstances[0]?.releaseAll).toHaveBeenCalledTimes(1);
+    expect(toneMocks.state.samplerInstances[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(toneMocks.state.chorusInstances[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(toneMocks.state.reverbInstances[0]?.dispose).toHaveBeenCalledTimes(1);
+  });
+});
