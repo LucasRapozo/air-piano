@@ -1,35 +1,61 @@
 # Air Piano
 
-Piano virtual espacial *client-side* controlado por visão computacional em tempo real via webcam. Todo o processamento de vídeo, detecção de gestos, síntese de áudio, saída MIDI e gravação ocorre localmente no navegador, sem necessidade de servidor backend.
+[![CI](https://github.com/LucasRapozo/air-piano/actions/workflows/ci.yml/badge.svg)](https://github.com/LucasRapozo/air-piano/actions/workflows/ci.yml)
+[![Deploy to GitHub Pages](https://github.com/LucasRapozo/air-piano/actions/workflows/deploy.yml/badge.svg)](https://github.com/LucasRapozo/air-piano/actions/workflows/deploy.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-sky.svg)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)
+![React](https://img.shields.io/badge/React-19-61DAFB)
+![Vite](https://img.shields.io/badge/Vite-8-646CFF)
 
-## Visão Geral da Arquitetura
+Piano virtual espacial **100% client-side** controlado por visão computacional em tempo real via webcam. Todo o rastreamento de mãos, detecção de toques, síntese de áudio, saída MIDI e gravação local roda diretamente no navegador, sem backend nem telemetria externa.
 
-O projeto foi desenhado para manter baixa latência, privacidade por padrão e separação estrita entre o motor em tempo real e a interface React:
+## Demo
 
-- **Visão e Rastreamento (`src/core/vision/`):** captura local da webcam e inferência em tempo real com rastreamento bimanual.
-- **Gestos Espaciais e Toque (`src/core/gestures/`):** suavização temporal de landmarks, detecção de toque baseada em velocidade vertical relativa ao pulso e gestos bimanuais para ancoragem (*Praying*) e redimensionamento (*Pinça Dupla*).
-- **Geometria e Hit-Test (`src/core/piano/`):** layout proporcional do teclado com prioridade de colisão para teclas pretas, suporte a inversão grave/agudo e espelhamento de câmera.
-- **Motor Musical e Áudio (`src/core/music/`, `src/core/audio/`):** teoria musical para escalas e identificação de acordes em tempo real, combinada com síntese polifônica e efeitos no navegador.
-- **MIDI e Gravação Local (`src/core/midi/`, `src/core/recorder/`):** integração com a Web MIDI API e exportação local de áudio ou vídeo + áudio sincronizados.
-- **Estado e HUD (`src/store/`, `src/ui/`):** store Zustand lida de forma síncrona pelo loop de renderização (`usePianoStore.getState()`) e interface React + Tailwind CSS atualizada apenas em eventos discretos.
+- **Aplicação online (GitHub Pages):** [lucasrapozo.github.io/air-piano](https://lucasrapozo.github.io/air-piano/)
 
-Para detalhes técnicos e registros de decisões arquiteturais, consulte [docs/architecture.md](docs/architecture.md) e as ADRs em [docs/adr/](docs/adr/).
+<!-- Substitua o comentário abaixo por um GIF ou vídeo curto gravado diretamente com o Air Piano:
+![Air Piano Demo](docs/assets/demo.gif)
+-->
 
-## Stack Tecnológica
+## Funcionalidades (v1.0)
 
-| Camada | Tecnologia |
-| :--- | :--- |
-| **Interface & Build** | React 19, Vite, TypeScript (`strict`), Tailwind CSS |
-| **Gerenciamento de Estado** | Zustand |
-| **Qualidade & Testes** | ESLint, Prettier, Vitest |
-| **Visão, Áudio & Música (planejados na arquitetura)** | `@mediapipe/tasks-vision`, `Tone.js`, `tonal`, Web MIDI API, `MediaRecorder` |
+- **Visão computacional para 2 mãos:** rastreamento via `@mediapipe/tasks-vision` (`HandLandmarker`) sobre canvas *offscreen* reduzido (`<= 640 px`) para manter FPS fluido mesmo em notebooks sem GPU dedicada, preservando a nitidez HD do Canvas principal.
+- **Toque confiável relativo ao pulso:** suavização adaptativa com `OneEuroFilter` + cálculo de velocidade vertical relativa ao pulso (`vy_rel = vy_tip - vy_wrist`) com sensibilidade calibrável e prioridade de colisão para teclas pretas.
+- **Controle espacial no ar:**
+  - **Palma Aberta (✋)** com 1 mão parada para centralizar/ancorar o teclado sem problemas de oclusão.
+  - **Pinça Dupla** com ganho de escala para mover e redimensionar o piano de ponta a ponta mantendo as mãos na zona segura da câmera.
+- **Áudio realista e efeitos:** `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (Rhodes), Synth Pad, `Tone.Reverb` contínuo e 4 temas visuais (`Ocean`, `Amber`, `Violet`, `Emerald`).
+- **HUD flutuante operável por mouse ou gestos:** seleção por *hover dwell* com anel de progresso ou confirmação rápida por pinça.
+- **Inteligência musical (`tonal`):** guia visual de escalas enarmônico diretamente nas teclas (`Maior`, `Menor`, `Pent. Maior`, `Pent. Menor`, `Blues`) e detector de acordes em tempo real.
+- **Gravação local e Web MIDI:** exportação de **Vídeo + Áudio** ou **Somente Áudio** em `.webm`/`.ogg` via `MediaRecorder` e envio de notas para DAWs/sintetizadores via **Web MIDI API** com opção de mutar o áudio local.
+
+## Gestos & Controles
+
+| Ação | Como Executar | Resultado |
+| :--- | :--- | :--- |
+| **Tocar uma nota** | Desça rapidamente o dedo sobre uma tecla no quadro | Dispara a nota (e envia via MIDI se conectado) com destaque visual |
+| **Centralizar / Ancorar piano** | Segure **1 mão em Palma Aberta (✋)** parada por `750 ms` | Centraliza a *bounding box* do piano na posição da palma |
+| **Mover e redimensionar** | Faça **Pinça Dupla** (polegar + indicador nas duas mãos) | Arrasta o centro e ajusta a largura (`0.35` até `0.96` da tela) |
+| **Navegar no menu por gestos** | Aponte o dedo indicador sobre um botão (`700 ms`) ou faça pinça rápida | Aciona botões e controles do HUD sem usar o mouse |
+| **Orientação & Alcance** | Controles do menu (`Oitava -/+`, `1/2 Oitavas`, `Espelhar`, `Inverter`) | Adapta o piano entre `C1` e `C6` para câmera frontal ou traseira |
+
+## Compatibilidade de Navegadores
+
+| Navegador / Plataforma | Webcam + MediaPipe + Áudio (`Tone.js`) | Gravação Local (`MediaRecorder`) | Saída Web MIDI |
+| :--- | :--- | :--- | :--- |
+| **Google Chrome / Edge / Brave (Desktop)** | Suporte completo | Suporte completo (`.webm` VP8/VP9 + Opus) | Suporte completo (`requestMIDIAccess`) |
+| **Firefox (Desktop)** | Suporte completo | Suporte completo (`.webm` / `.ogg`) | Indisponível na maioria das builds padrão (degradação graciosa no HUD) |
+| **Safari (macOS / iOS)** | Webcam e áudio suportados | Suporte parcial conforme versão do Safari | Não suportado nativamente (mensagem informativa no HUD) |
+
+> **Nota:** Webcams exigem contexto seguro (`https://` em produção ou `http://localhost` durante desenvolvimento local).
 
 ## Como Executar Localmente
 
 ### Pré-requisitos
 
-- Node.js 20+
+- Node.js 22+ (compatível com Node 20+)
 - npm
+- Webcam conectada
 
 ### Instalação e Uso
 
@@ -40,47 +66,35 @@ npm install
 npm run dev
 ```
 
+Abra o endereço exibido no terminal (em geral `http://localhost:5173`), clique em **"Iniciar Câmera e Áudio"** e autorize o acesso à webcam.
+
 ### Scripts Disponíveis
 
 | Comando | Descrição |
 | :--- | :--- |
 | `npm run dev` | Inicia o servidor de desenvolvimento do Vite |
-| `npm run build` | Executa checagem de tipos (`tsc --noEmit`) e build de produção |
-| `npm run preview` | Visualiza localmente o build gerado em `dist/` |
-| `npm run lint` | Executa o ESLint em todo o repositório |
-| `npm run format` | Formata os arquivos de código com Prettier |
+| `npm run build` | Executa checagem de tipos (`tsc --noEmit`) e build de produção em `dist/` |
+| `npm run preview` | Visualiza localmente o bundle de produção gerado em `dist/` |
+| `npm run lint` | Executa o ESLint (incluindo isolamento estrito de `src/core/`) |
+| `npm run format` | Formata os arquivos do repositório com Prettier |
 | `npm run format:check` | Verifica a formatação com Prettier |
 | `npm run test` | Executa o Vitest em modo interativo (*watch*) |
 | `npm run test:run` | Executa toda a suíte de testes unitários uma única vez |
+| `npm run test:coverage` | Gera relatório de cobertura V8 (`text` e `lcov`) dos módulos de `src/core/` |
 
-## Estrutura de Diretórios
+## Documentação e Arquitetura
 
-```text
-air-piano/
-├── docs/
-│   ├── architecture.md
-│   └── adr/
-├── src/
-│   ├── core/
-│   │   ├── audio/
-│   │   ├── gestures/
-│   │   ├── midi/
-│   │   ├── music/
-│   │   ├── piano/
-│   │   ├── recorder/
-│   │   └── vision/
-│   ├── renderer/
-│   ├── store/
-│   └── ui/
-├── tests/
-├── CONTRIBUTING.md
-├── LICENSE
-└── README.md
-```
+- Visão técnica completa e pipeline 60 FPS: [docs/architecture.md](docs/architecture.md)
+- Registros de Decisão Arquitetural: [docs/adr/](docs/adr/)
+- Guia para contribuidores: [CONTRIBUTING.md](CONTRIBUTING.md)
 
-## Contribuindo
+## Roadmap (Pós-v1.0)
 
-Contribuições são muito bem-vindas! Leia o guia [CONTRIBUTING.md](CONTRIBUTING.md) para conhecer as regras de arquitetura, testes e padrão de commits do projeto.
+Funcionalidades previstas para versões futuras após a v1.0:
+
+- Controle de **Sustain** (atalho de teclado, pedal USB ou gesto dedicado livre de falsos positivos).
+- **Velocity dinâmico experimental** com compensação biomecânica interdigital.
+- **Modo de calibração física** apoiado na borda de mesa.
 
 ## Licença
 

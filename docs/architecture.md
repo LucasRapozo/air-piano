@@ -2,33 +2,34 @@
 
 ## 1. Visão Geral
 
-O **Air Piano** é uma aplicação web *client-side* que transforma a webcam em um piano virtual espacial interativo usando Visão Computacional em tempo real. Todo o processamento de vídeo, detecção de gestos, síntese de áudio, saída MIDI e gravação ocorre localmente no navegador do usuário, sem dependência de servidor backend.
+O **Air Piano** é uma aplicação web 100% *client-side* que transforma a webcam em um piano virtual espacial interativo usando Visão Computacional em tempo real. Todo o processamento de vídeo, detecção de gestos, síntese de áudio, saída MIDI e gravação ocorre localmente no navegador do usuário, sem dependência de servidor backend.
 
 ## 2. Princípios Arquiteturais
 
 1. **Separação estrita entre Motor Real-Time e UI:** O loop de 60 FPS (`requestAnimationFrame`) executa inteiramente em TypeScript puro dentro de `src/core/` e `src/renderer/`, sem disparar *re-renders* do React a cada frame.
-2. **Testabilidade do Domínio:** Regras de geometria, *hit-test*, filtragem de sinal, reconhecimento de gestos e teoria musical são funções ou classes puras, testáveis de forma determinística via Vitest sem necessidade de webcam ou DOM.
+2. **Testabilidade do Domínio:** Regras de geometria, *hit-test*, suavização de landmarks, detecção de gestos, teoria musical, Web MIDI, gravação e redução de resolução de vídeo são funções ou classes puras, testáveis de forma determinística via Vitest.
 3. **Privacidade by Design:** Frames da câmera e áudio gerado nunca deixam o dispositivo do usuário.
-4. **Baixa Latência:** Inferência em WebAssembly/WebGL (MediaPipe), renderização direta em Canvas 2D e áudio sobre a Web Audio API (Tone.js).
+4. **Eficiência e Baixa Latência:** Inferência do MediaPipe executada sobre um `<canvas>` *offscreen* reutilizável com largura máxima limitada a `640 px` (mantendo o Canvas de exibição nítido), zero *layout thrashing* na leitura dos controles do HUD e áudio sobre Web Audio API (`Tone.js`).
 
 ## 3. Pipeline de Dados por Frame
 
 ```mermaid
 flowchart LR
-    A[Webcam] --> B[Vision: HandLandmarker]
-    B --> C[Gestures: Filtro + Máquina de Estados]
-    C --> D[Piano: Layout & Hit-Test]
+    A[Webcam HD] --> B["Vision: Offscreen <= 640px + HandLandmarker"]
+    B --> C["Gestures: OneEuroFilter + Palma Aberta / Pinça / Toque"]
+    C --> D[Piano: Layout Normalizado & Hit-Test]
     D --> E[Music: Escalas & Acordes]
-    D --> F[Audio: Tone.js]
+    D --> F[Audio: Tone.Sampler / PolySynth + Reverb]
     D --> G[MIDI: Web MIDI API]
-    F --> H[Recorder: Audio / Video]
-    C --> I[Renderer: Canvas 2D]
+    F --> H["Recorder: Audio / Video (MediaRecorder)"]
+    C --> I[Renderer: Canvas 2D + Temas]
     D --> I
     I --> H
     E -. Eventos discretos .-> J[Zustand Store]
     J -. Configurações .-> C
     J -. Configurações .-> D
     J -. Configurações .-> F
+    J -. Configurações .-> G
     J <--> K[UI: React + Tailwind HUD]
 ```
 
@@ -36,21 +37,25 @@ flowchart LR
 
 | Camada | Diretório | Responsabilidade |
 | :--- | :--- | :--- |
-| **Visão** | `src/core/vision/` | Gerencia permissões da webcam, *frames* e inferência do `@mediapipe/tasks-vision` (`HandLandmarker`, até 2 mãos). |
-| **Gestos** | `src/core/gestures/` | Suavização temporal das coordenadas das pontas dos dedos, cálculo de velocidade vertical relativa ao pulso, detecção de toque com *threshold* e *cooldown*, gesto *Praying* (ancoragem) e *Pinça Dupla* (redimensionamento). |
-| **Geometria do Piano** | `src/core/piano/` | Cálculo da *bounding box* normalizada, geração de teclas (brancas e pretas), suporte a inversão (graves/agudos), espelhamento e *hit-test* com prioridade para teclas pretas. |
-| **Teoria Musical** | `src/core/music/` | Wrapper sobre `tonal` para mapear notas válidas da escala selecionada e identificar acordes em tempo real a partir do conjunto de notas ativas. |
-| **Áudio** | `src/core/audio/` | Orquestração do `Tone.js` (`Sampler` com *fallback* para `PolySynth`), presets de timbre (clássico, elétrico, synth) e cadeia de efeitos (`Reverb`). |
-| **MIDI** | `src/core/midi/` | Gerenciamento de dispositivos da Web MIDI API e disparo de mensagens `Note On` / `Note Off`. |
-| **Gravação** | `src/core/recorder/` | Captura local via `MediaRecorder` em dois modos: somente áudio (stream do Tone.js) ou vídeo + áudio (Canvas 2D + Tone.js sincronizados). |
-| **Renderização** | `src/renderer/` | Loop de desenho no HTML5 Canvas 2D: vídeo da câmera, teclas semitransparentes, realce de notas/escalas, marcadores dos dedos e indicadores visuais de gestos. |
-| **Estado Compartilhado** | `src/store/` | Store Zustand lida de forma síncrona (`getState()`) pelo motor de 60 FPS e assinada de forma reativa pela UI para eventos discretos (configurações, acorde atual, status de gravação). |
-| **Interface (HUD)** | `src/ui/` | Menu flutuante e controles em React + Tailwind CSS, operáveis por mouse ou gestos (*hover* com barra de progresso / pinça). |
+| **Visão** | `src/core/vision/` | Gerencia webcam (`getUserMedia`), reduz frames proporcionalmente em canvas *offscreen* reutilizável (`computeInferenceDimensions`) e executa `HandLandmarker` (`GPU` com fallback para `CPU`, até 2 mãos). |
+| **Gestos** | `src/core/gestures/` | Suavização adaptativa (`OneEuroFilter`), toque por velocidade vertical relativa ao pulso, ancoragem por **Palma Aberta (✋)** estável de 1 mão, redimensionamento por **Pinça Dupla** com ganho de escala e navegação por gestos no HUD (`MenuGestureController`). |
+| **Geometria do Piano** | `src/core/piano/` | Cálculo da *bounding box* normalizada (margem lateral `0.02`, largura até `0.96`), geração de 1 ou 2 oitavas (`C1`–`C6`), inversão grave/agudo e *hit-test* com prioridade absoluta para teclas pretas. |
+| **Teoria Musical** | `src/core/music/` | Wrapper sobre `tonal` com correspondência enarmônica por croma para destaque de escalas no teclado e detector de acordes por janela temporal (`ChordDetector`). |
+| **Áudio** | `src/core/audio/` | `Tone.Sampler` (Piano Clássico) com *fallback* imediato para `Tone.PolySynth`, Piano Elétrico FM (`Chorus`) e Synth Pad, conectados a `Tone.Reverb` contínuo, controle independente de mute local e `MediaStreamAudioDestinationNode` para captura. |
+| **MIDI** | `src/core/midi/` | Integração opcional com a Web MIDI API (`Note On` / `Note Off`), detecção automática de portas via `onstatechange`, troca segura de saída e limpeza de notas ativas no `dispose()`. |
+| **Gravação** | `src/core/recorder/` | Gravação local via `MediaRecorder` nos modos **Vídeo + Áudio** (`canvas.captureStream(30)` + trilha de áudio clonada) e **Somente Áudio**, com negociação de MIME types e download direto. |
+| **Renderização** | `src/renderer/` | Loop `requestAnimationFrame` em Canvas 2D (`canvasRenderer.ts`), 4 paletas de tema (`themes.ts`), cache de geometria do menu (`MutationObserver` + resize + TTL) para evitar leituras síncronas de DOM a 60 FPS e cálculo suavizado de FPS. |
+| **Estado Compartilhado** | `src/store/` | Store Zustand lida de forma síncrona (`getState()`) pelo loop em tempo real e assinada de forma reativa pela UI apenas em eventos discretos. |
+| **Interface (HUD)** | `src/ui/` | Menu flutuante recolhível (`FloatingMenu.tsx`), badge de acorde em tempo real (`ChordBadge.tsx`) e indicador/timer de gravação (`RecordingBadge.tsx`) em React + Tailwind CSS. |
 
 ## 4. Estrutura de Diretórios
 
 ```text
 air-piano/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── deploy.yml
 ├── docs/
 │   ├── architecture.md
 │   └── adr/
@@ -62,25 +67,31 @@ air-piano/
 │       └── 006-web-midi-and-local-recording.md
 ├── src/
 │   ├── core/
-│   │   ├── vision/
-│   │   ├── gestures/
-│   │   ├── piano/
-│   │   ├── music/
 │   │   ├── audio/
+│   │   ├── gestures/
 │   │   ├── midi/
-│   │   └── recorder/
+│   │   ├── music/
+│   │   ├── piano/
+│   │   ├── recorder/
+│   │   └── vision/
 │   ├── renderer/
 │   ├── store/
 │   ├── ui/
+│   │   ├── App.tsx
+│   │   ├── ChordBadge.tsx
+│   │   ├── FloatingMenu.tsx
+│   │   └── RecordingBadge.tsx
 │   └── main.tsx
 ├── tests/
 ├── CONTRIBUTING.md
 ├── LICENSE
-└── README.md
+├── README.md
+├── vite.config.ts
+└── vitest.config.ts
 ```
 
 ## 5. Limites de Acoplamento (Regras do Repositório)
 
-*   Arquivos em `src/core/` **não podem importar** `react`, `react-dom` ou componentes de `src/ui/`.
-*   O loop de renderização em `src/renderer/` deve ler configurações via `usePianoStore.getState()`, evitando *hooks* do React dentro do ciclo de frame.
-*   Atualizações do motor para a store Zustand devem ser **discretas** (ex.: mudança de acorde detectado, nova posição ancorada do piano, início/fim de gravação), nunca coordenadas de dedos frame a frame.
+* Arquivos em `src/core/` **não podem importar** `react`, `react-dom` ou módulos de `src/ui/` (regra aplicada automaticamente via ESLint).
+* O loop de renderização em `src/renderer/` deve ler configurações via `usePianoStore.getState()`, evitando *hooks* do React dentro do ciclo de frame.
+* Atualizações do motor para a store Zustand devem ser **discretas** (ex.: mudança de acorde detectado, nova posição ancorada do piano, início/fim de gravação, troca de portas MIDI), nunca coordenadas de dedos frame a frame.
