@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_COOLDOWN_MS,
+  DEFAULT_OVERHEAD_COOLDOWN_MS,
+  OVERHEAD_TRIGGER_LINE_RATIO,
   OneEuroFilter,
   Point2DFilter,
   TouchDetector,
+  computeOverheadHysteresisRatio,
   computeOverheadTriggerZone,
+  computeOverheadTriggerZoneFromKeys,
+  type FingertipIndex,
   type HandLandmarksInput,
   type LandmarkPoint,
   type NoteTriggerEvent,
@@ -353,38 +358,405 @@ describe('OneEuroFilter and Point2DFilter', () => {
   });
 });
 
+function createOverhead2DHand(
+  id: string,
+  positionedFingers: ReadonlyArray<readonly [tipIndex: FingertipIndex, x: number, y: number]>,
+): HandLandmarksInput {
+  const landmarks: LandmarkPoint[] = Array.from({ length: 21 }, () => ({
+    x: 0.005,
+    y: 0.99,
+    z: 0,
+  }));
+  landmarks[0] = { x: 0.5, y: 0.96, z: 0 };
+
+  for (const [tipIndex, x, y] of positionedFingers) {
+    landmarks[tipIndex] = { x, y, z: 0 };
+  }
+
+  return { id, landmarks };
+}
+
 describe('TouchDetector (overhead mode — 2D trigger line)', () => {
   const keys = buildKeyboardLayout(DEFAULT_PIANO_BOX, {
     baseOctave: 3,
     numOctaves: 2,
     invertKeys: false,
   });
+  const c3 = keys.find((key) => key.note === 'C3');
+  const e3 = keys.find((key) => key.note === 'E3');
+  const g3 = keys.find((key) => key.note === 'G3');
   const c4 = keys.find((key) => key.note === 'C4');
-  if (!c4) {
-    throw new Error('Expected C4 key in default 2-octave layout.');
+  const cSharp4 = keys.find((key) => key.note === 'C#4');
+  const d4 = keys.find((key) => key.note === 'D4');
+  const e4 = keys.find((key) => key.note === 'E4');
+  const g4 = keys.find((key) => key.note === 'G4');
+
+  if (!c3 || !e3 || !g3 || !c4 || !cSharp4 || !d4 || !e4 || !g4) {
+    throw new Error('Expected C3..G4 keys in default 2-octave layout.');
   }
 
   const zone = computeOverheadTriggerZone(DEFAULT_PIANO_BOX, 0.35);
-  const c4X = c4.x + c4.w * 0.4;
+  const c4X = c4.x + c4.w * 0.35;
+  const cSharp4X = cSharp4.x + cSharp4.w * 0.5;
+  const d4X = d4.x + d4.w * 0.5;
+  const e4X = e4.x + e4.w * 0.65;
 
-  it('arms inside the resting zone without firing and resets cleanly when switching to frontal', () => {
+  it('computes trigger line above black-key bottom edge and scales hysteresis with sensitivity', () => {
+    expect(computeOverheadHysteresisRatio(0.15)).toBeCloseTo(0.03, 6);
+    expect(computeOverheadHysteresisRatio(0.85)).toBeCloseTo(0.07, 6);
+    expect(computeOverheadTriggerZoneFromKeys([], 0.35)).toBeNull();
+
+    const lowZone = computeOverheadTriggerZone(DEFAULT_PIANO_BOX, 0.15);
+    const highZone = computeOverheadTriggerZone(DEFAULT_PIANO_BOX, 0.85);
+    const keyZone = computeOverheadTriggerZoneFromKeys(keys, 0.35);
+
+    expect(lowZone.triggerY).toBeCloseTo(
+      lowZone.top + lowZone.height * OVERHEAD_TRIGGER_LINE_RATIO,
+    );
+    expect(cSharp4.y + cSharp4.h).toBeGreaterThan(lowZone.triggerY);
+    expect(highZone.triggerY).toBeCloseTo(lowZone.triggerY, 6);
+    expect(highZone.rearmY - highZone.triggerY).toBeGreaterThan(lowZone.rearmY - lowZone.triggerY);
+    expect(keyZone).not.toBeNull();
+    if (keyZone) {
+      expect(keyZone.triggerY).toBeCloseTo(zone.triggerY, 6);
+      expect(keyZone.rearmY).toBeCloseTo(zone.rearmY, 6);
+      expect(keyZone.left).toBeCloseTo(zone.left, 6);
+      expect(keyZone.right).toBeCloseTo(zone.right, 6);
+    }
+  });
+
+  it('never fires when both hands stay stationary or jitter inside the resting zone', () => {
     const detector = new TouchDetector();
-    const restingResult = detector.update(
-      [createSyntheticHand('Right', zone.bottom + 0.08, c4X, zone.rearmY + 0.03, 0.99)],
+
+    for (let step = 0; step < 12; step += 1) {
+      const t = step * 16;
+      const jitter = (step % 2 === 0 ? 1 : -1) * 0.004;
+      const leftHand = createOverhead2DHand('Left', [
+        [8, c3.x + c3.w * 0.4, zone.rearmY + 0.04 + jitter],
+      ]);
+      const rightHand = createOverhead2DHand('Right', [[8, c4X, zone.rearmY + 0.04 - jitter]]);
+
+      const res = detector.update([leftHand, rightHand], keys, t, 0.35, 'overhead');
+      expect(res.events).toHaveLength(0);
+
+      const leftIndex = res.fingers.find((f) => f.handId === 'Left' && f.landmarkIndex === 8);
+      const rightIndex = res.fingers.find((f) => f.handId === 'Right' && f.landmarkIndex === 8);
+      expect(leftIndex?.state).toBe('RESTING');
+      expect(leftIndex?.armed).toBe(true);
+      expect(rightIndex?.state).toBe('RESTING');
+      expect(rightIndex?.armed).toBe(true);
+    }
+  });
+
+  it('triggers white and black keys directly on crossing, stays silent while held active, and blocks lateral slide', () => {
+    const detector = new TouchDetector();
+    let t = 0;
+    let tipY = zone.rearmY + 0.03;
+
+    // Initial frame resting under C4
+    detector.update([createOverhead2DHand('Right', [[8, c4X, tipY]])], keys, t, 0.35, 'overhead');
+
+    // Advance steadily across triggerY into C4 active zone
+    const whiteEvents: NoteTriggerEvent[] = [];
+    for (let step = 1; step <= 8; step += 1) {
+      t += 16;
+      tipY -= 0.012;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, tipY]])],
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      whiteEvents.push(...res.events);
+    }
+    expect(whiteEvents).toHaveLength(1);
+    expect(whiteEvents[0]).toMatchObject({ note: 'C4', midi: 60, landmarkIndex: 8 });
+
+    // Holding stationary above trigger line never re-triggers
+    for (let step = 0; step < 6; step += 1) {
+      t += 16;
+      const heldRes = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, tipY]])],
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      expect(heldRes.events).toHaveLength(0);
+      const indexFinger = heldRes.fingers.find((f) => f.landmarkIndex === 8);
+      expect(indexFinger?.state).toBe('ACTIVE');
+      expect(indexFinger?.armed).toBe(false);
+    }
+
+    // Sliding laterally across D4 and E4 while remaining ACTIVE never triggers neighbor keys
+    for (const targetX of [d4X, e4X]) {
+      for (let step = 0; step < 4; step += 1) {
+        t += 16;
+        const slideRes = detector.update(
+          [createOverhead2DHand('Right', [[8, targetX, tipY]])],
+          keys,
+          t,
+          0.35,
+          'overhead',
+        );
+        expect(slideRes.events).toHaveLength(0);
+      }
+    }
+
+    // Separate finger directly under black key C#4 crosses just past triggerY and hits C#4 directly
+    const blackDetector = new TouchDetector();
+    const blackY = zone.rearmY + 0.02;
+    const blackEvents: NoteTriggerEvent[] = [];
+    for (let step = 0; step <= 14; step += 1) {
+      const targetY = Math.max(zone.triggerY - 0.005, blackY - step * 0.005);
+      const res = blackDetector.update(
+        [createOverhead2DHand('Right', [[8, cSharp4X, targetY]])],
+        keys,
+        step * 16,
+        0.35,
+        'overhead',
+      );
+      blackEvents.push(...res.events);
+    }
+    expect(blackEvents).toHaveLength(1);
+    expect(blackEvents[0]).toMatchObject({ note: 'C#4', midi: 61, landmarkIndex: 8 });
+  });
+
+  it('ignores jitter inside hysteresis band, blocks within cooldown, and rearms after retreating past rearmY', () => {
+    const detector = new TouchDetector();
+    const wideZone = computeOverheadTriggerZone(DEFAULT_PIANO_BOX, 0.85);
+    let t = 0;
+    const events: NoteTriggerEvent[] = [];
+
+    // Rest below rearmY, then advance cleanly past triggerY
+    detector.update(
+      [createOverhead2DHand('Right', [[8, c4X, wideZone.rearmY + 0.025]])],
       keys,
-      0,
-      0.35,
+      t,
+      0.85,
       'overhead',
     );
-    expect(restingResult.events).toHaveLength(0);
-    const indexFinger = restingResult.fingers.find((finger) => finger.landmarkIndex === 8);
-    expect(indexFinger?.state).toBe('RESTING');
-    expect(indexFinger?.armed).toBe(true);
+    for (let step = 1; step <= 6; step += 1) {
+      t += 16;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, wideZone.triggerY - 0.02]])],
+        keys,
+        t,
+        0.85,
+        'overhead',
+      );
+      events.push(...res.events);
+    }
+    expect(events).toHaveLength(1);
+    const firstTriggerMs = events[0]?.timestampMs ?? t;
 
+    // Oscillate strictly inside (triggerY, rearmY) well beyond cooldown: must stay ACTIVE without re-arming
+    for (let step = 0; step < 12; step += 1) {
+      t += 16;
+      const bandY = step % 2 === 0 ? wideZone.rearmY - 0.003 : wideZone.triggerY + 0.003;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, bandY]])],
+        keys,
+        t,
+        0.85,
+        'overhead',
+      );
+      expect(res.events).toHaveLength(0);
+      const indexFinger = res.fingers.find((f) => f.landmarkIndex === 8);
+      expect(indexFinger?.state).toBe('ACTIVE');
+      expect(indexFinger?.armed).toBe(false);
+    }
+
+    // Fast retreat + immediate re-cross inside a short cooldown window (< 140 ms) is suppressed by cooldown
+    const fastDetector = new TouchDetector();
+    let ft = 0;
+    fastDetector.update(
+      [createOverhead2DHand('Right', [[8, c4X, wideZone.rearmY + 0.04]])],
+      keys,
+      ft,
+      0.85,
+      'overhead',
+    );
+    const fastEvents: NoteTriggerEvent[] = [];
+    for (let step = 1; step <= 3; step += 1) {
+      ft += 16;
+      fastEvents.push(
+        ...fastDetector.update(
+          [createOverhead2DHand('Right', [[8, c4X, wideZone.triggerY - 0.04]])],
+          keys,
+          ft,
+          0.85,
+          'overhead',
+        ).events,
+      );
+    }
+    expect(fastEvents).toHaveLength(1);
+
+    // Quick bounce across rearmY and back above triggerY within ~80ms (< 140ms cooldown)
+    for (let step = 0; step < 3; step += 1) {
+      ft += 16;
+      fastEvents.push(
+        ...fastDetector.update(
+          [createOverhead2DHand('Right', [[8, c4X, wideZone.rearmY + 0.06]])],
+          keys,
+          ft,
+          0.85,
+          'overhead',
+        ).events,
+      );
+    }
+    for (let step = 0; step < 3; step += 1) {
+      ft += 16;
+      fastEvents.push(
+        ...fastDetector.update(
+          [createOverhead2DHand('Right', [[8, c4X, wideZone.triggerY - 0.06]])],
+          keys,
+          ft,
+          0.85,
+          'overhead',
+        ).events,
+      );
+    }
+    expect(ft - (fastEvents[0]?.timestampMs ?? ft)).toBeGreaterThan(0);
+    expect(ft - (fastEvents[0]?.timestampMs ?? ft)).toBeLessThan(DEFAULT_OVERHEAD_COOLDOWN_MS);
+    expect(fastEvents).toHaveLength(1);
+
+    // Now on main detector (well past cooldown), retreat beyond rearmY -> RESTING, then cross again -> 2nd note
+    let rearmed = false;
+    for (let step = 0; step < 6; step += 1) {
+      t += 16;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, wideZone.rearmY + 0.03]])],
+        keys,
+        t,
+        0.85,
+        'overhead',
+      );
+      expect(res.events).toHaveLength(0);
+      const indexFinger = res.fingers.find((f) => f.landmarkIndex === 8);
+      if (indexFinger?.state === 'RESTING' && indexFinger.armed) {
+        rearmed = true;
+      }
+    }
+    expect(rearmed).toBe(true);
+    expect(t - firstTriggerMs).toBeGreaterThan(DEFAULT_OVERHEAD_COOLDOWN_MS);
+
+    for (let step = 0; step < 6; step += 1) {
+      t += 16;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, wideZone.triggerY - 0.025]])],
+        keys,
+        t,
+        0.85,
+        'overhead',
+      );
+      events.push(...res.events);
+    }
+    expect(events).toHaveLength(2);
+    expect(events[1]?.note).toBe('C4');
+  });
+
+  it('triggers simultaneous chords symmetrically across multiple fingers on left and right hands', () => {
+    const detector = new TouchDetector();
+    let t = 0;
+    const chordEvents: NoteTriggerEvent[] = [];
+
+    const leftChordXs = [c3.x + c3.w * 0.4, e3.x + e3.w * 0.5, g3.x + g3.w * 0.5] as const;
+    const rightChordXs = [c4.x + c4.w * 0.4, e4.x + e4.w * 0.5, g4.x + g4.w * 0.5] as const;
+
+    const makeHands = (y: number): HandLandmarksInput[] => [
+      createOverhead2DHand('Left', [
+        [4, leftChordXs[0], y],
+        [8, leftChordXs[1], y],
+        [12, leftChordXs[2], y],
+      ]),
+      createOverhead2DHand('Right', [
+        [4, rightChordXs[0], y],
+        [8, rightChordXs[1], y],
+        [12, rightChordXs[2], y],
+      ]),
+    ];
+
+    detector.update(makeHands(zone.rearmY + 0.03), keys, t, 0.35, 'overhead');
+
+    for (let step = 1; step <= 8; step += 1) {
+      t += 16;
+      const res = detector.update(
+        makeHands(zone.rearmY + 0.03 - step * 0.01),
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      chordEvents.push(...res.events);
+    }
+
+    const notes = chordEvents.map((event) => event.note).sort();
+    expect(notes).toEqual(['C3', 'C4', 'E3', 'E4', 'G3', 'G4']);
+  });
+
+  it('protects against top-edge entry without arming first and resets cleanly on mode switch', () => {
+    const detector = new TouchDetector();
+    let t = 0;
+    let tipY = zone.top - 0.04;
+
+    // Enter from top edge (e.g. descending from floating menu) down into resting zone
+    detector.update([createOverhead2DHand('Right', [[8, c4X, tipY]])], keys, t, 0.35, 'overhead');
+
+    for (let step = 1; step <= 18; step += 1) {
+      t += 16;
+      tipY += 0.018;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, tipY]])],
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      expect(res.events).toHaveLength(0);
+    }
+
+    // Settle inside RESTING zone
+    let armedAfterSettle = false;
+    for (let step = 0; step < 5; step += 1) {
+      t += 16;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, zone.rearmY + 0.03]])],
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      expect(res.events).toHaveLength(0);
+      const indexFinger = res.fingers.find((f) => f.landmarkIndex === 8);
+      if (indexFinger?.state === 'RESTING' && indexFinger.armed) {
+        armedAfterSettle = true;
+      }
+    }
+    expect(armedAfterSettle).toBe(true);
+
+    // Advance cleanly from RESTING across triggerY -> fires C4
+    const advanceEvents: NoteTriggerEvent[] = [];
+    for (let step = 0; step < 6; step += 1) {
+      t += 16;
+      const res = detector.update(
+        [createOverhead2DHand('Right', [[8, c4X, zone.triggerY - 0.02]])],
+        keys,
+        t,
+        0.35,
+        'overhead',
+      );
+      advanceEvents.push(...res.events);
+    }
+    expect(advanceEvents).toHaveLength(1);
+    expect(advanceEvents[0]?.note).toBe('C4');
+
+    // Switching touchMode to 'frontal' resets cleanly without phantom triggers
     const switchFrame = detector.update(
       [createSyntheticHand('Right', 0.4, c4X, c4.y + c4.h * 0.85)],
       keys,
-      16,
+      t + 16,
       0.35,
       'frontal',
     );
