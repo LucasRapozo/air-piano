@@ -1,7 +1,9 @@
 # ADR-006: Saída Web MIDI e Gravação Local de Áudio e Vídeo
 
-* **Status:** Aceita
+* **Status:** Parcialmente substituída pela [ADR-008](008-webcodecs-mp4-worker-recording.md) (Web MIDI vigente; gravação evoluída para WebCodecs + Worker)
 * **Data:** 2026-12-17
+
+> **Nota de evolução:** A seção 1 (**Saída Web MIDI API**) permanece integralmente vigente. A seção 2 (**Gravação Local**) foi evoluída pela [ADR-008](008-webcodecs-mp4-worker-recording.md), que introduziu **WebCodecs (`VideoEncoder` H.264 + `AudioEncoder` AAC) + `mp4-muxer` em Web Worker** com captura PCM contínua via `AudioWorklet`, mantendo o caminho baseado em `MediaRecorder` descrito abaixo como registro da decisão inicial e rota automática de *fallback* (somada ao oscilador *keep-alive*).
 
 ## Contexto
 

@@ -1,7 +1,9 @@
 # ADR-003: Detecção de Toque por Threshold de Velocidade Relativa e Modo Overhead (Sem Velocity Contínuo na v1.0)
 
-* **Status:** Aceita (Estendida para modo *overhead*)
+* **Status:** Aceita (Complementada pela [ADR-007](007-2d-overhead-trigger-line.md) no modo `overhead`)
 * **Data:** 2026-12-17
+
+> **Referência cruzada:** Os achados empíricos em câmera superior 90° (ruído de profundidade monocular em `z` e plano 3D via `worldLandmarks`) e a especificação detalhada da **Linha de Gatilho 2D com Histerese** no modo `overhead` estão documentados na [ADR-007](007-2d-overhead-trigger-line.md). Esta ADR permanece vigente para o modo `frontal` (`vy_rel` relativo ao pulso) e para a decisão de não adotar *velocity* contínuo na v1.0.
 
 ## Contexto
 
