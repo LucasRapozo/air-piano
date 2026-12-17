@@ -69,6 +69,7 @@ export interface TrackedHand {
   id: string;
   handedness: HandednessLabel;
   landmarks: readonly LandmarkPoint[];
+  worldLandmarks?: readonly LandmarkPoint[];
 }
 
 export interface HandTrackerOptions {
@@ -250,7 +251,8 @@ export class HandTracker {
       const id = seenIds.has(handedness) ? `${handedness}-${index}` : handedness;
       seenIds.add(id);
 
-      hands.push({
+      const rawWorldLandmarks = result.worldLandmarks?.[index];
+      const trackedHand: TrackedHand = {
         id,
         handedness,
         landmarks: rawLandmarks.map((point) => ({
@@ -258,7 +260,16 @@ export class HandTracker {
           y: point.y,
           z: point.z,
         })),
-      });
+      };
+      if (rawWorldLandmarks) {
+        trackedHand.worldLandmarks = rawWorldLandmarks.map((point) => ({
+          x: point.x,
+          y: point.y,
+          z: point.z,
+        }));
+      }
+
+      hands.push(trackedHand);
     }
 
     return hands;

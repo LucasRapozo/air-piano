@@ -10,6 +10,7 @@ const mediapipeMocks = vi.hoisted(() => {
     failGpu: false,
     detectResults: [] as Array<{
       landmarks: Array<Array<{ x: number; y: number; z: number }>>;
+      worldLandmarks?: Array<Array<{ x: number; y: number; z: number }>>;
       handedness: Array<Array<{ categoryName: string }>>;
     }>,
     detectForVideo: vi.fn<
@@ -18,6 +19,7 @@ const mediapipeMocks = vi.hoisted(() => {
         timestampMs: number,
       ) => {
         landmarks: Array<Array<{ x: number; y: number; z: number }>>;
+        worldLandmarks?: Array<Array<{ x: number; y: number; z: number }>>;
         handedness: Array<Array<{ categoryName: string }>>;
       }
     >(),
@@ -200,6 +202,7 @@ describe('HandTracker', () => {
         [{ x: 0.7, y: 0.5, z: 0 }],
         [{ x: 0.9, y: 0.5, z: 0 }],
       ],
+      worldLandmarks: [[{ x: 0.01, y: -0.02, z: -0.03 }]],
       handedness: [
         [{ categoryName: 'Right' }],
         [{ categoryName: 'Right' }],
@@ -214,6 +217,8 @@ describe('HandTracker', () => {
       ['Right-1', 'Right'],
       ['Unknown', 'Unknown'],
     ]);
+    expect(firstHands?.[0]?.worldLandmarks).toEqual([{ x: 0.01, y: -0.02, z: -0.03 }]);
+    expect(firstHands?.[1]?.worldLandmarks).toBeUndefined();
     expect(dom.createdCanvases).toHaveLength(1);
     expect(dom.createdCanvases[0]?.width).toBe(640);
     expect(dom.createdCanvases[0]?.height).toBe(360);
