@@ -1,8 +1,4 @@
-import type {
-  DoublePinchGestureState,
-  FingerSnapshot,
-  OpenPalmGestureState,
-} from '@/core/gestures';
+import type { DoublePinchGestureState, FingerSnapshot } from '@/core/gestures';
 import { getKeyScaleRole, type KeyScaleRole, type ScaleChromaInfo } from '@/core/music';
 import type { PianoBox, PianoKey } from '@/core/piano';
 import { PIANO_THEMES, type PianoThemePalette } from './themes';
@@ -28,15 +24,7 @@ export interface ViewportRectLike {
   height: number;
 }
 
-export interface AnchorConfirmPulse {
-  x: number;
-  y: number;
-  startedAtMs: number;
-  expiresAtMs: number;
-}
-
 export interface SpatialGestureVisualState {
-  openPalm: OpenPalmGestureState;
   doublePinch: DoublePinchGestureState;
 }
 
@@ -67,7 +55,6 @@ export interface RenderFrameOptions {
   activeKeyUntil: ReadonlyMap<string, number>;
   fingerPulseUntil: ReadonlyMap<string, number>;
   spatialGesture: SpatialGestureVisualState | null;
-  anchorConfirmPulse: AnchorConfirmPulse | null;
   menuCursor?: MenuCursorVisualState | null;
   menuConfirmPulse?: MenuConfirmPulse | null;
   scaleInfo?: ScaleChromaInfo;
@@ -318,88 +305,6 @@ function drawFingerMarkersLayer(
   }
 }
 
-function drawOpenPalmFeedback(
-  ctx: CanvasRenderingContext2D,
-  openPalm: OpenPalmGestureState,
-  width: number,
-  height: number,
-  theme: PianoThemePalette,
-): void {
-  if (!openPalm.active || !openPalm.center) {
-    return;
-  }
-
-  const cx = openPalm.center.x * width;
-  const cy = openPalm.center.y * height;
-  const clampedProgress = Math.min(1, Math.max(0, openPalm.progress));
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, 34, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(cx, cy, 27, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  if (clampedProgress > 0) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, 27, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * clampedProgress);
-    ctx.strokeStyle = theme.accentHex;
-    ctx.lineWidth = 4.5;
-    ctx.lineCap = 'round';
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(`${Math.round(clampedProgress * 100)}%`, cx, cy);
-
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.95)';
-  ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
-  ctx.textBaseline = 'top';
-  ctx.fillText('Centralizando...', cx, cy + 42);
-  ctx.restore();
-}
-
-function drawAnchorConfirmPulse(
-  ctx: CanvasRenderingContext2D,
-  pulse: AnchorConfirmPulse | null,
-  width: number,
-  height: number,
-  theme: PianoThemePalette,
-  nowMs: number,
-): void {
-  if (!pulse || nowMs >= pulse.expiresAtMs) {
-    return;
-  }
-
-  const duration = Math.max(1, pulse.expiresAtMs - pulse.startedAtMs);
-  const progress = Math.min(1, Math.max(0, (nowMs - pulse.startedAtMs) / duration));
-  const alpha = (1 - progress) * 0.9;
-  const cx = pulse.x * width;
-  const cy = pulse.y * height;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, 28 + progress * 36, 0, Math.PI * 2);
-  ctx.strokeStyle = theme.confirmRgba(alpha);
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.fillStyle = theme.confirmTextRgba(alpha);
-  ctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillText('Centralizado', cx, cy + 42);
-  ctx.restore();
-}
-
 function drawPinchPointMarker(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -487,15 +392,11 @@ function drawSpatialFeedbackLayer(
   height: number,
   pianoBox: PianoBox,
   spatialGesture: SpatialGestureVisualState | null,
-  anchorConfirmPulse: AnchorConfirmPulse | null,
   theme: PianoThemePalette,
-  nowMs: number,
 ): void {
   if (spatialGesture) {
     drawDoublePinchFeedback(ctx, spatialGesture.doublePinch, pianoBox, width, height, theme);
-    drawOpenPalmFeedback(ctx, spatialGesture.openPalm, width, height, theme);
   }
-  drawAnchorConfirmPulse(ctx, anchorConfirmPulse, width, height, theme, nowMs);
 }
 
 function drawMenuCursorLayer(
@@ -580,7 +481,6 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
     activeKeyUntil,
     fingerPulseUntil,
     spatialGesture,
-    anchorConfirmPulse,
     menuCursor,
     menuConfirmPulse,
     scaleInfo,
@@ -593,16 +493,7 @@ export function renderFrame(ctx: CanvasRenderingContext2D, options: RenderFrameO
 
   drawWebcamLayer(ctx, video, mirrorCamera, flipCameraVertical, projection);
   drawKeyboardLayer(ctx, keys, width, height, activeKeyUntil, theme, scaleInfo, nowMs);
-  drawSpatialFeedbackLayer(
-    ctx,
-    width,
-    height,
-    pianoBox,
-    spatialGesture,
-    anchorConfirmPulse,
-    theme,
-    nowMs,
-  );
+  drawSpatialFeedbackLayer(ctx, width, height, pianoBox, spatialGesture, theme);
   drawFingerMarkersLayer(ctx, fingers, width, height, fingerPulseUntil, theme, nowMs);
   drawMenuCursorLayer(ctx, menuCursor, menuConfirmPulse, theme, nowMs);
 }

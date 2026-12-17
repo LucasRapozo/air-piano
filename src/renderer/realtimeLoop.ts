@@ -27,7 +27,6 @@ import {
   projectNormalizedToViewport,
   renderFrame,
   renderMenuCursorOverlay,
-  type AnchorConfirmPulse,
   type MenuConfirmPulse,
   type MenuCursorVisualState,
   type SpatialGestureVisualState,
@@ -36,7 +35,6 @@ import { getPianoTheme } from './themes';
 
 const KEY_HIGHLIGHT_DURATION_MS = 240;
 const FINGER_PULSE_DURATION_MS = 200;
-const ANCHOR_CONFIRM_PULSE_MS = 450;
 const MENU_CONFIRM_PULSE_MS = 350;
 const MENU_GEOMETRY_CACHE_TTL_MS = 250;
 const FPS_EMA_ALPHA = 0.15;
@@ -215,7 +213,6 @@ export class AirPianoLoop {
 
   private lastFingers: FingerSnapshot[] = [];
   private lastSpatialGesture: SpatialGestureVisualState | null = null;
-  private anchorConfirmPulse: AnchorConfirmPulse | null = null;
   private lastMenuCursor: MenuCursorVisualState | null = null;
   private menuConfirmPulse: MenuConfirmPulse | null = null;
   private readonly activeKeyUntil = new Map<string, number>();
@@ -407,7 +404,6 @@ export class AirPianoLoop {
 
     this.lastFingers = [];
     this.lastSpatialGesture = null;
-    this.anchorConfirmPulse = null;
     this.lastMenuCursor = null;
     this.menuConfirmPulse = null;
     this.activeKeyUntil.clear();
@@ -660,15 +656,6 @@ export class AirPianoLoop {
         this.activePianoBox = spatialResult.nextBox;
       }
 
-      if (spatialResult.openPalm.confirmedThisFrame && spatialResult.openPalm.center) {
-        this.anchorConfirmPulse = {
-          x: spatialResult.openPalm.center.x,
-          y: spatialResult.openPalm.center.y,
-          startedAtMs: nowMs,
-          expiresAtMs: nowMs + ANCHOR_CONFIRM_PULSE_MS,
-        };
-      }
-
       if (spatialResult.committedBox) {
         usePianoStore.getState().setPianoBox(spatialResult.committedBox);
         const storedBox = usePianoStore.getState().pianoBox;
@@ -677,7 +664,6 @@ export class AirPianoLoop {
       }
 
       this.lastSpatialGesture = {
-        openPalm: spatialResult.openPalm,
         doublePinch: spatialResult.doublePinch,
       };
 
@@ -775,9 +761,6 @@ export class AirPianoLoop {
       usePianoStore.getState().setDetectedChord(evaluatedChord);
     }
 
-    if (this.anchorConfirmPulse && nowMs >= this.anchorConfirmPulse.expiresAtMs) {
-      this.anchorConfirmPulse = null;
-    }
     if (this.menuConfirmPulse && nowMs >= this.menuConfirmPulse.expiresAtMs) {
       this.menuConfirmPulse = null;
     }
@@ -798,7 +781,6 @@ export class AirPianoLoop {
       activeKeyUntil: this.activeKeyUntil,
       fingerPulseUntil: this.fingerPulseUntil,
       spatialGesture: this.lastSpatialGesture,
-      anchorConfirmPulse: this.anchorConfirmPulse,
       menuCursor: this.cursorCtx ? null : this.lastMenuCursor,
       menuConfirmPulse: this.cursorCtx ? null : this.menuConfirmPulse,
       scaleInfo: this.cachedScaleInfo,

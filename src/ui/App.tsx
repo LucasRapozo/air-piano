@@ -230,8 +230,7 @@ export function App() {
 
           <footer className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
             <p className="rounded-full border border-white/10 bg-slate-900/70 px-4 py-1 text-xs text-slate-200 backdrop-blur-md">
-              Segure a palma aberta (✋) para centralizar • Pinça dupla para redimensionar • Aponte
-              no menu para ajustar
+              Pinça dupla (👌👌) para mover e redimensionar • Aponte no menu para ajustar
             </p>
           </footer>
         </>

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_OPEN_PALM_HOLD_MS,
+  DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
   SpatialGestureDetector,
   TouchDetector,
   type HandLandmarksInput,
@@ -43,38 +43,36 @@ function transformHandLandmarks(
   };
 }
 
-function createOverheadInvertedOpenPalm(palmX: number, rawPalmY: number): HandLandmarksInput {
+function createOverheadInvertedOkPinchHand(
+  id: string,
+  pinchX: number,
+  rawPinchY: number,
+): HandLandmarksInput {
   const hs = 0.12;
-  // In an overhead camera mounted upside-down, fingers pointing toward screen top have higher raw y than wrist.
-  const landmarks: LandmarkPoint[] = Array.from({ length: 21 }, () => ({
-    x: palmX,
-    y: rawPalmY - hs,
+  // In an overhead camera mounted upside-down, fingers extended toward top of hand have larger raw y than wrist.
+  const palmOriginX = pinchX + 0.35 * hs;
+  const palmOriginY = rawPinchY - 0.35 * hs;
+  const toRaw = (lx: number, ly: number): LandmarkPoint => ({
+    x: palmOriginX + lx * hs,
+    y: palmOriginY - ly * hs,
     z: 0,
-  }));
+  });
 
-  landmarks[0] = { x: palmX, y: rawPalmY - hs, z: 0 };
-  landmarks[9] = { x: palmX, y: rawPalmY, z: 0 };
+  const landmarks: LandmarkPoint[] = Array.from({ length: 21 }, () => toRaw(0, 1));
+  landmarks[0] = toRaw(0, 1);
+  landmarks[9] = toRaw(0, 0);
+  landmarks[4] = toRaw(-0.41, -0.35);
+  landmarks[8] = toRaw(-0.29, -0.35);
+  landmarks[10] = toRaw(0.15, -0.55);
+  landmarks[12] = toRaw(0.3, -1.05);
+  landmarks[13] = toRaw(0.32, 0.04);
+  landmarks[14] = toRaw(0.45, -0.5);
+  landmarks[16] = toRaw(0.58, -1.0);
+  landmarks[17] = toRaw(0.62, 0.12);
+  landmarks[18] = toRaw(0.72, -0.4);
+  landmarks[20] = toRaw(0.82, -0.9);
 
-  const fingerColumns: ReadonlyArray<
-    readonly [mcp: number, pip: number, tip: number, dx: number, dy: number]
-  > = [
-    [5, 6, 8, -0.32, -0.04],
-    [9, 10, 12, 0, 0],
-    [13, 14, 16, 0.32, -0.04],
-    [17, 18, 20, 0.62, -0.12],
-  ];
-
-  for (const [mcpIdx, pipIdx, tipIdx, dx, dy] of fingerColumns) {
-    const mcpX = palmX + dx * hs;
-    const mcpY = rawPalmY + dy * hs;
-    landmarks[mcpIdx] = { x: mcpX, y: mcpY, z: 0 };
-    landmarks[pipIdx] = { x: mcpX, y: mcpY + 0.55 * hs, z: 0 };
-    landmarks[tipIdx] = { x: mcpX, y: mcpY + 1.05 * hs, z: 0 };
-  }
-
-  landmarks[4] = { x: palmX - 0.95 * hs, y: rawPalmY - 0.25 * hs, z: 0 };
-
-  return { id: 'Right', landmarks };
+  return { id, landmarks };
 }
 
 function createOverheadTouchHand(
@@ -159,20 +157,25 @@ describe('camera orientation & cover coordinate mapping', () => {
     expect(point.y * horizCrop.canvasH).toBeCloseTo(expectedCanvasPixelY, 6);
   });
 
-  it('allows overhead vertically inverted hands to trigger Open Palm anchoring after landmark mapping', () => {
+  it('allows overhead vertically inverted OK-sign hands to drive Double Pinch after landmark mapping', () => {
     const detector = new SpatialGestureDetector();
-    const rawHand = createOverheadInvertedOpenPalm(0.45, 0.42);
-    const mappedHand = transformHandLandmarks(rawHand, true, true);
+    const rawHands = [
+      createOverheadInvertedOkPinchHand('Left', 0.2, 0.42),
+      createOverheadInvertedOkPinchHand('Right', 0.7, 0.42),
+    ];
+    const mappedHands = rawHands.map((hand) => transformHandLandmarks(hand, true, true));
 
-    const startRes = detector.update([mappedHand], DEFAULT_PIANO_BOX, 0);
-    expect(startRes.openPalm.active).toBe(true);
+    const startRes = detector.update(mappedHands, DEFAULT_PIANO_BOX, 0);
+    expect(startRes.doublePinch.active).toBe(false);
 
-    const confirmRes = detector.update([mappedHand], DEFAULT_PIANO_BOX, DEFAULT_OPEN_PALM_HOLD_MS);
-    expect(confirmRes.openPalm.confirmedThisFrame).toBe(true);
-    expect(confirmRes.committedBox).not.toBeNull();
-    // Raw palm (x=0.45, y=0.42) mirrored & flipped vertically maps to (cx=0.55, cy=0.58)
-    expect(confirmRes.committedBox?.cx).toBeCloseTo(0.55, 5);
-    expect(confirmRes.committedBox?.cy).toBeCloseTo(0.58, 5);
+    const activeRes = detector.update(
+      mappedHands,
+      DEFAULT_PIANO_BOX,
+      DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
+    );
+    expect(activeRes.doublePinch.active).toBe(true);
+    expect(activeRes.doublePinch.midpoint?.x).toBeCloseTo(0.55, 5);
+    expect(activeRes.doublePinch.midpoint?.y).toBeCloseTo(0.58, 5);
   });
 
   it('allows overhead vertically inverted finger strikes to trigger TouchDetector notes cleanly', () => {
@@ -292,7 +295,6 @@ describe('camera orientation & cover coordinate mapping', () => {
       activeKeyUntil: new Map(),
       fingerPulseUntil: new Map(),
       spatialGesture: null,
-      anchorConfirmPulse: null,
       nowMs: 100,
     });
 

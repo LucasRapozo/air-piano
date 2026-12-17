@@ -3,8 +3,6 @@ import type { HandLandmarksInput, LandmarkPoint } from './touchDetector';
 
 export const SPATIAL_WRIST_INDEX = 0;
 export const THUMB_TIP_INDEX = 4;
-export const INDEX_MCP_INDEX = 5;
-export const INDEX_PIP_INDEX = 6;
 export const INDEX_TIP_INDEX = 8;
 export const MIDDLE_MCP_INDEX = 9;
 export const MIDDLE_PIP_INDEX = 10;
@@ -16,15 +14,10 @@ export const PINKY_MCP_INDEX = 17;
 export const PINKY_PIP_INDEX = 18;
 export const PINKY_TIP_INDEX = 20;
 
-export const DEFAULT_OPEN_PALM_HOLD_MS = 750;
-export const DEFAULT_OPEN_PALM_COOLDOWN_MS = 700;
-export const DEFAULT_OPEN_PALM_FINGER_EXTENSION_RATIO = 1.15;
-export const DEFAULT_OPEN_PALM_THUMB_INDEX_RATIO = 0.42;
-export const DEFAULT_OPEN_PALM_THUMB_PALM_RATIO = 0.58;
-export const DEFAULT_OPEN_PALM_MAX_STEP = 0.025;
-export const DEFAULT_OPEN_PALM_MAX_DRIFT = 0.055;
-
 export const DEFAULT_PINCH_THRESHOLD_RATIO = 0.38;
+export const DEFAULT_OK_FINGER_WRIST_EXTENSION_RATIO = 1.15;
+export const DEFAULT_OK_FINGER_MCP_EXTENSION_RATIO = 1.35;
+export const DEFAULT_OK_FINGER_PINCH_CLEARANCE_RATIO = 0.45;
 export const DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS = 100;
 export const DEFAULT_DRAG_SMOOTHING_ALPHA = 0.35;
 export const DEFAULT_PINCH_MIN_SPAN_X = 0.18;
@@ -39,8 +32,7 @@ const DEFAULT_HEIGHT_RATIO = DEFAULT_PIANO_BOX.h / DEFAULT_PIANO_BOX.w;
 const MIN_REQUIRED_LANDMARKS = 21;
 const MIN_HAND_SCALE = 1e-4;
 
-const FINGER_JOINT_CHAINS: ReadonlyArray<readonly [number, number, number]> = [
-  [INDEX_MCP_INDEX, INDEX_PIP_INDEX, INDEX_TIP_INDEX],
+const OK_EXTENDED_FINGER_CHAINS: ReadonlyArray<readonly [number, number, number]> = [
   [MIDDLE_MCP_INDEX, MIDDLE_PIP_INDEX, MIDDLE_TIP_INDEX],
   [RING_MCP_INDEX, RING_PIP_INDEX, RING_TIP_INDEX],
   [PINKY_MCP_INDEX, PINKY_PIP_INDEX, PINKY_TIP_INDEX],
@@ -49,13 +41,6 @@ const FINGER_JOINT_CHAINS: ReadonlyArray<readonly [number, number, number]> = [
 export interface SpatialPoint {
   x: number;
   y: number;
-}
-
-export interface OpenPalmGestureState {
-  active: boolean;
-  progress: number;
-  center: SpatialPoint | null;
-  confirmedThisFrame: boolean;
 }
 
 export interface DoublePinchGestureState {
@@ -67,7 +52,6 @@ export interface DoublePinchGestureState {
 }
 
 export interface SpatialGestureResult {
-  openPalm: OpenPalmGestureState;
   doublePinch: DoublePinchGestureState;
   nextBox: PianoBox | null;
   committedBox: PianoBox | null;
@@ -75,14 +59,10 @@ export interface SpatialGestureResult {
 }
 
 export interface SpatialGestureOptions {
-  openPalmHoldMs?: number;
-  openPalmCooldownMs?: number;
-  openPalmFingerExtensionRatio?: number;
-  openPalmThumbIndexRatio?: number;
-  openPalmThumbPalmRatio?: number;
-  openPalmMaxStep?: number;
-  openPalmMaxDrift?: number;
   pinchThresholdRatio?: number;
+  okFingerWristExtensionRatio?: number;
+  okFingerMcpExtensionRatio?: number;
+  okFingerPinchClearanceRatio?: number;
   doublePinchDebounceMs?: number;
   dragSmoothingAlpha?: number;
   pinchMinSpanX?: number;
@@ -91,20 +71,9 @@ export interface SpatialGestureOptions {
 }
 
 interface ParsedHandMetrics {
-  readonly id: string;
-  readonly palmCenter: SpatialPoint;
-  readonly handScale: number;
   readonly isPinching: boolean;
   readonly pinchPoint: SpatialPoint;
-  readonly isOpenPalm: boolean;
 }
-
-const INACTIVE_OPEN_PALM: OpenPalmGestureState = {
-  active: false,
-  progress: 0,
-  center: null,
-  confirmedThisFrame: false,
-};
 
 const INACTIVE_DOUBLE_PINCH: DoublePinchGestureState = {
   active: false,
@@ -130,12 +99,18 @@ function isFinitePoint(point: LandmarkPoint | undefined): point is LandmarkPoint
   return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
 
-function isFourFingersExtendedUpward(
+function areThreeOpenFingersExtended(
   landmarks: readonly LandmarkPoint[],
   wrist: LandmarkPoint,
-  extensionRatio: number,
+  pinchPoint: SpatialPoint,
+  handScale: number,
+  options: {
+    wristExtensionRatio: number;
+    mcpExtensionRatio: number;
+    pinchClearanceRatio: number;
+  },
 ): boolean {
-  for (const [mcpIdx, pipIdx, tipIdx] of FINGER_JOINT_CHAINS) {
+  for (const [mcpIdx, pipIdx, tipIdx] of OK_EXTENDED_FINGER_CHAINS) {
     const mcp = landmarks[mcpIdx];
     const pip = landmarks[pipIdx];
     const tip = landmarks[tipIdx];
@@ -143,13 +118,19 @@ function isFourFingersExtendedUpward(
       return false;
     }
 
-    if (!(tip.y < pip.y && pip.y < mcp.y && mcp.y < wrist.y)) {
+    const tipWristDist = distance2D(tip, wrist);
+    const pipWristDist = distance2D(pip, wrist);
+    if (tipWristDist <= pipWristDist * options.wristExtensionRatio) {
       return false;
     }
 
-    const tipWristDist = distance2D(tip, wrist);
-    const pipWristDist = distance2D(pip, wrist);
-    if (tipWristDist <= pipWristDist * extensionRatio) {
+    const tipMcpDist = distance2D(tip, mcp);
+    const pipMcpDist = distance2D(pip, mcp);
+    if (tipMcpDist <= pipMcpDist * options.mcpExtensionRatio) {
+      return false;
+    }
+
+    if (distance2D(tip, pinchPoint) <= options.pinchClearanceRatio * handScale) {
       return false;
     }
   }
@@ -161,9 +142,9 @@ function parseHandMetrics(
   hand: HandLandmarksInput,
   options: {
     pinchThresholdRatio: number;
-    openPalmFingerExtensionRatio: number;
-    openPalmThumbIndexRatio: number;
-    openPalmThumbPalmRatio: number;
+    wristExtensionRatio: number;
+    mcpExtensionRatio: number;
+    pinchClearanceRatio: number;
   },
 ): ParsedHandMetrics | null {
   if (hand.landmarks.length < MIN_REQUIRED_LANDMARKS) {
@@ -172,14 +153,12 @@ function parseHandMetrics(
 
   const wrist = hand.landmarks[SPATIAL_WRIST_INDEX];
   const thumbTip = hand.landmarks[THUMB_TIP_INDEX];
-  const indexMcp = hand.landmarks[INDEX_MCP_INDEX];
   const indexTip = hand.landmarks[INDEX_TIP_INDEX];
   const middleMcp = hand.landmarks[MIDDLE_MCP_INDEX];
 
   if (
     !isFinitePoint(wrist) ||
     !isFinitePoint(thumbTip) ||
-    !isFinitePoint(indexMcp) ||
     !isFinitePoint(indexTip) ||
     !isFinitePoint(middleMcp)
   ) {
@@ -192,53 +171,36 @@ function parseHandMetrics(
   }
 
   const pinchDistance = distance2D(thumbTip, indexTip);
-  const isPinching = pinchDistance < options.pinchThresholdRatio * handScale;
+  const isThumbIndexPinched = pinchDistance < options.pinchThresholdRatio * handScale;
   const pinchPoint: SpatialPoint = {
     x: (thumbTip.x + indexTip.x) / 2,
     y: (thumbTip.y + indexTip.y) / 2,
   };
-  const palmCenter: SpatialPoint = { x: middleMcp.x, y: middleMcp.y };
 
-  const thumbSpreadFromIndex =
-    distance2D(thumbTip, indexMcp) >= options.openPalmThumbIndexRatio * handScale;
-  const thumbSpreadFromPalm =
-    distance2D(thumbTip, middleMcp) >= options.openPalmThumbPalmRatio * handScale;
-  const isOpenPalm =
-    !isPinching &&
-    thumbSpreadFromIndex &&
-    thumbSpreadFromPalm &&
-    isFourFingersExtendedUpward(hand.landmarks, wrist, options.openPalmFingerExtensionRatio);
+  const isPinching =
+    isThumbIndexPinched &&
+    areThreeOpenFingersExtended(hand.landmarks, wrist, pinchPoint, handScale, {
+      wristExtensionRatio: options.wristExtensionRatio,
+      mcpExtensionRatio: options.mcpExtensionRatio,
+      pinchClearanceRatio: options.pinchClearanceRatio,
+    });
 
   return {
-    id: hand.id,
-    palmCenter,
-    handScale,
     isPinching,
     pinchPoint,
-    isOpenPalm,
   };
 }
 
 export class SpatialGestureDetector {
-  private readonly openPalmHoldMs: number;
-  private readonly openPalmCooldownMs: number;
-  private readonly openPalmFingerExtensionRatio: number;
-  private readonly openPalmThumbIndexRatio: number;
-  private readonly openPalmThumbPalmRatio: number;
-  private readonly openPalmMaxStep: number;
-  private readonly openPalmMaxDrift: number;
   private readonly pinchThresholdRatio: number;
+  private readonly wristExtensionRatio: number;
+  private readonly mcpExtensionRatio: number;
+  private readonly pinchClearanceRatio: number;
   private readonly doublePinchDebounceMs: number;
   private readonly dragSmoothingAlpha: number;
   private readonly pinchMinSpanX: number;
   private readonly pinchMaxSpanX: number;
   private readonly maxGapMs: number;
-
-  private openPalmStartMs: number | null = null;
-  private openPalmHandId: string | null = null;
-  private openPalmAnchorCenter: SpatialPoint | null = null;
-  private openPalmPrevCenter: SpatialPoint | null = null;
-  private openPalmCooldownUntilMs = Number.NEGATIVE_INFINITY;
 
   private doublePinchCandidateStartMs: number | null = null;
   private doublePinchActive = false;
@@ -246,17 +208,13 @@ export class SpatialGestureDetector {
   private lastTimestampMs: number | null = null;
 
   constructor(options: SpatialGestureOptions = {}) {
-    this.openPalmHoldMs = options.openPalmHoldMs ?? DEFAULT_OPEN_PALM_HOLD_MS;
-    this.openPalmCooldownMs = options.openPalmCooldownMs ?? DEFAULT_OPEN_PALM_COOLDOWN_MS;
-    this.openPalmFingerExtensionRatio =
-      options.openPalmFingerExtensionRatio ?? DEFAULT_OPEN_PALM_FINGER_EXTENSION_RATIO;
-    this.openPalmThumbIndexRatio =
-      options.openPalmThumbIndexRatio ?? DEFAULT_OPEN_PALM_THUMB_INDEX_RATIO;
-    this.openPalmThumbPalmRatio =
-      options.openPalmThumbPalmRatio ?? DEFAULT_OPEN_PALM_THUMB_PALM_RATIO;
-    this.openPalmMaxStep = options.openPalmMaxStep ?? DEFAULT_OPEN_PALM_MAX_STEP;
-    this.openPalmMaxDrift = options.openPalmMaxDrift ?? DEFAULT_OPEN_PALM_MAX_DRIFT;
     this.pinchThresholdRatio = options.pinchThresholdRatio ?? DEFAULT_PINCH_THRESHOLD_RATIO;
+    this.wristExtensionRatio =
+      options.okFingerWristExtensionRatio ?? DEFAULT_OK_FINGER_WRIST_EXTENSION_RATIO;
+    this.mcpExtensionRatio =
+      options.okFingerMcpExtensionRatio ?? DEFAULT_OK_FINGER_MCP_EXTENSION_RATIO;
+    this.pinchClearanceRatio =
+      options.okFingerPinchClearanceRatio ?? DEFAULT_OK_FINGER_PINCH_CLEARANCE_RATIO;
     this.doublePinchDebounceMs = options.doublePinchDebounceMs ?? DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS;
     this.dragSmoothingAlpha = clamp(
       options.dragSmoothingAlpha ?? DEFAULT_DRAG_SMOOTHING_ALPHA,
@@ -278,14 +236,10 @@ export class SpatialGestureDetector {
       (this.lastTimestampMs !== null && timestampMs < this.lastTimestampMs)
     ) {
       return {
-        openPalm: INACTIVE_OPEN_PALM,
         doublePinch: INACTIVE_DOUBLE_PINCH,
         nextBox: null,
         committedBox: null,
-        suppressTouch:
-          this.doublePinchActive ||
-          this.openPalmStartMs !== null ||
-          (this.lastTimestampMs !== null && this.lastTimestampMs < this.openPalmCooldownUntilMs),
+        suppressTouch: this.doublePinchActive,
       };
     }
 
@@ -293,7 +247,6 @@ export class SpatialGestureDetector {
     let gapEndedPinch = false;
 
     if (this.lastTimestampMs !== null && timestampMs - this.lastTimestampMs > this.maxGapMs) {
-      this.clearOpenPalmState();
       this.doublePinchCandidateStartMs = null;
       if (this.doublePinchActive) {
         this.doublePinchActive = false;
@@ -309,16 +262,14 @@ export class SpatialGestureDetector {
     for (const hand of hands) {
       const metrics = parseHandMetrics(hand, {
         pinchThresholdRatio: this.pinchThresholdRatio,
-        openPalmFingerExtensionRatio: this.openPalmFingerExtensionRatio,
-        openPalmThumbIndexRatio: this.openPalmThumbIndexRatio,
-        openPalmThumbPalmRatio: this.openPalmThumbPalmRatio,
+        wristExtensionRatio: this.wristExtensionRatio,
+        mcpExtensionRatio: this.mcpExtensionRatio,
+        pinchClearanceRatio: this.pinchClearanceRatio,
       });
       if (metrics) {
         parsedHands.push(metrics);
       }
     }
-
-    const inOpenPalmCooldown = timestampMs < this.openPalmCooldownUntilMs;
 
     if (parsedHands.length === 2) {
       const firstHand = parsedHands[0];
@@ -335,8 +286,6 @@ export class SpatialGestureDetector {
         };
 
         if (this.doublePinchActive) {
-          this.clearOpenPalmState();
-
           if (isBothPinching) {
             const nextBox = this.computeSmoothedDragBox(
               currentBox,
@@ -345,7 +294,6 @@ export class SpatialGestureDetector {
               pinchMidpoint,
             );
             return {
-              openPalm: INACTIVE_OPEN_PALM,
               doublePinch: {
                 active: true,
                 endedThisFrame: false,
@@ -365,7 +313,6 @@ export class SpatialGestureDetector {
           this.lastDragBox = null;
 
           return {
-            openPalm: INACTIVE_OPEN_PALM,
             doublePinch: {
               active: false,
               endedThisFrame: true,
@@ -375,12 +322,11 @@ export class SpatialGestureDetector {
             },
             nextBox: null,
             committedBox: finalBox,
-            suppressTouch: inOpenPalmCooldown,
+            suppressTouch: false,
           };
         }
 
         if (isBothPinching) {
-          this.clearOpenPalmState();
           if (this.doublePinchCandidateStartMs === null) {
             this.doublePinchCandidateStartMs = timestampMs;
           }
@@ -394,7 +340,6 @@ export class SpatialGestureDetector {
               pinchMidpoint,
             );
             return {
-              openPalm: INACTIVE_OPEN_PALM,
               doublePinch: {
                 active: true,
                 endedThisFrame: false,
@@ -409,13 +354,12 @@ export class SpatialGestureDetector {
           }
 
           return {
-            openPalm: INACTIVE_OPEN_PALM,
             doublePinch: gapEndedPinch
               ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
               : INACTIVE_DOUBLE_PINCH,
             nextBox: null,
             committedBox: gapCommittedBox,
-            suppressTouch: inOpenPalmCooldown,
+            suppressTouch: false,
           };
         }
       }
@@ -427,175 +371,30 @@ export class SpatialGestureDetector {
       const finalBox = this.lastDragBox;
       this.doublePinchActive = false;
       this.lastDragBox = null;
-      this.clearOpenPalmState();
 
       return {
-        openPalm: INACTIVE_OPEN_PALM,
         doublePinch: { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true },
         nextBox: null,
         committedBox: finalBox,
-        suppressTouch: inOpenPalmCooldown,
-      };
-    }
-
-    const baseDoublePinchState = gapEndedPinch
-      ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
-      : INACTIVE_DOUBLE_PINCH;
-
-    if (inOpenPalmCooldown) {
-      this.clearOpenPalmState();
-      return {
-        openPalm: INACTIVE_OPEN_PALM,
-        doublePinch: baseDoublePinchState,
-        nextBox: null,
-        committedBox: gapCommittedBox,
-        suppressTouch: true,
-      };
-    }
-
-    const candidateHand = this.selectOpenPalmHand(parsedHands);
-    if (!candidateHand) {
-      this.clearOpenPalmState();
-      return {
-        openPalm: INACTIVE_OPEN_PALM,
-        doublePinch: baseDoublePinchState,
-        nextBox: null,
-        committedBox: gapCommittedBox,
         suppressTouch: false,
       };
-    }
-
-    if (this.openPalmStartMs === null || this.openPalmHandId !== candidateHand.id) {
-      this.openPalmHandId = candidateHand.id;
-      this.openPalmStartMs = timestampMs;
-      this.openPalmAnchorCenter = candidateHand.palmCenter;
-      this.openPalmPrevCenter = candidateHand.palmCenter;
-
-      if (this.openPalmHoldMs <= 0) {
-        return this.confirmOpenPalm(
-          candidateHand.palmCenter,
-          currentBox,
-          timestampMs,
-          baseDoublePinchState,
-        );
-      }
-
-      return {
-        openPalm: {
-          active: true,
-          progress: 0,
-          center: candidateHand.palmCenter,
-          confirmedThisFrame: false,
-        },
-        doublePinch: baseDoublePinchState,
-        nextBox: null,
-        committedBox: gapCommittedBox,
-        suppressTouch: true,
-      };
-    }
-
-    const stepDist = this.openPalmPrevCenter
-      ? distance2D(candidateHand.palmCenter, this.openPalmPrevCenter)
-      : 0;
-    const driftDist = this.openPalmAnchorCenter
-      ? distance2D(candidateHand.palmCenter, this.openPalmAnchorCenter)
-      : 0;
-    this.openPalmPrevCenter = candidateHand.palmCenter;
-
-    if (stepDist > this.openPalmMaxStep || driftDist > this.openPalmMaxDrift) {
-      this.openPalmStartMs = timestampMs;
-      this.openPalmAnchorCenter = candidateHand.palmCenter;
-      return {
-        openPalm: INACTIVE_OPEN_PALM,
-        doublePinch: baseDoublePinchState,
-        nextBox: null,
-        committedBox: gapCommittedBox,
-        suppressTouch: false,
-      };
-    }
-
-    const elapsed = timestampMs - this.openPalmStartMs;
-    const progress = clamp(this.openPalmHoldMs > 0 ? elapsed / this.openPalmHoldMs : 1, 0, 1);
-
-    if (elapsed >= this.openPalmHoldMs) {
-      return this.confirmOpenPalm(
-        candidateHand.palmCenter,
-        currentBox,
-        timestampMs,
-        baseDoublePinchState,
-      );
     }
 
     return {
-      openPalm: {
-        active: true,
-        progress,
-        center: candidateHand.palmCenter,
-        confirmedThisFrame: false,
-      },
-      doublePinch: baseDoublePinchState,
+      doublePinch: gapEndedPinch
+        ? { ...INACTIVE_DOUBLE_PINCH, endedThisFrame: true }
+        : INACTIVE_DOUBLE_PINCH,
       nextBox: null,
       committedBox: gapCommittedBox,
-      suppressTouch: true,
+      suppressTouch: false,
     };
   }
 
   reset(): void {
-    this.clearOpenPalmState();
-    this.openPalmCooldownUntilMs = Number.NEGATIVE_INFINITY;
     this.doublePinchCandidateStartMs = null;
     this.doublePinchActive = false;
     this.lastDragBox = null;
     this.lastTimestampMs = null;
-  }
-
-  private clearOpenPalmState(): void {
-    this.openPalmStartMs = null;
-    this.openPalmHandId = null;
-    this.openPalmAnchorCenter = null;
-    this.openPalmPrevCenter = null;
-  }
-
-  private selectOpenPalmHand(parsedHands: readonly ParsedHandMetrics[]): ParsedHandMetrics | null {
-    if (this.openPalmHandId !== null) {
-      const tracked = parsedHands.find(
-        (hand) => hand.id === this.openPalmHandId && hand.isOpenPalm,
-      );
-      if (tracked) {
-        return tracked;
-      }
-    }
-
-    return parsedHands.find((hand) => hand.isOpenPalm) ?? null;
-  }
-
-  private confirmOpenPalm(
-    palmCenter: SpatialPoint,
-    currentBox: PianoBox,
-    timestampMs: number,
-    doublePinchState: DoublePinchGestureState,
-  ): SpatialGestureResult {
-    const anchoredBox = clampPianoBox({
-      cx: palmCenter.x,
-      cy: palmCenter.y,
-      w: currentBox.w,
-      h: currentBox.h,
-    });
-    this.clearOpenPalmState();
-    this.openPalmCooldownUntilMs = timestampMs + this.openPalmCooldownMs;
-
-    return {
-      openPalm: {
-        active: false,
-        progress: 1,
-        center: palmCenter,
-        confirmedThisFrame: true,
-      },
-      doublePinch: doublePinchState,
-      nextBox: anchoredBox,
-      committedBox: anchoredBox,
-      suppressTouch: true,
-    };
   }
 
   private computeSmoothedDragBox(

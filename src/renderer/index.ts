@@ -5,7 +5,6 @@ export {
   projectNormalizedToViewport,
   renderFrame,
   renderMenuCursorOverlay,
-  type AnchorConfirmPulse,
   type CameraOrientation,
   type MenuConfirmPulse,
   type MenuCursorVisualState,
