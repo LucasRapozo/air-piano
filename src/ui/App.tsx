@@ -53,6 +53,7 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [recordingNotice, setRecordingNotice] = useState<string | null>(null);
   const [midiNotice, setMidiNotice] = useState<string | null>(null);
+  const [fps, setFps] = useState<number | null>(null);
 
   useEffect(() => {
     const startRef = startRequestRef;
@@ -66,6 +67,7 @@ export function App() {
       if (midiTimerRef.current !== null) {
         window.clearTimeout(midiTimerRef.current);
       }
+      loopRef.current?.setFpsListener(null);
       loopRef.current?.stop();
     };
   }, []);
@@ -107,6 +109,8 @@ export function App() {
     if (!loopRef.current) {
       loopRef.current = new AirPianoLoop();
     }
+    loopRef.current.setFpsListener(setFps);
+    setFps(null);
 
     try {
       await loopRef.current.start(canvas, cursorCanvasRef.current);
@@ -185,6 +189,7 @@ export function App() {
     }
 
     loopRef.current?.stop();
+    setFps(null);
     setErrorMessage(null);
     setRecordingNotice(null);
     setMidiNotice(null);
@@ -214,6 +219,7 @@ export function App() {
             }}
             recordingNotice={recordingNotice}
             midiNotice={midiNotice}
+            fps={fps}
           />
           <RecordingBadge
             onStopRecording={() => {

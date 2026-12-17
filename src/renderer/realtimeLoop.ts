@@ -37,6 +37,9 @@ const KEY_HIGHLIGHT_DURATION_MS = 240;
 const FINGER_PULSE_DURATION_MS = 200;
 const ANCHOR_CONFIRM_PULSE_MS = 450;
 const MENU_CONFIRM_PULSE_MS = 350;
+const MENU_GEOMETRY_CACHE_TTL_MS = 250;
+const FPS_EMA_ALPHA = 0.15;
+const FPS_REPORT_INTERVAL_MS = 1000;
 
 export interface AirPianoLoopDeps {
   handTracker?: HandTracker;
@@ -47,6 +50,7 @@ export interface AirPianoLoopDeps {
   audioEngine?: AudioEngine;
   midiController?: MidiController;
   mediaRecorder?: LocalMediaRecorder;
+  onFpsChange?: (fps: number | null) => void;
 }
 
 interface MenuDomGeometry {
@@ -174,6 +178,24 @@ export class AirPianoLoop {
   private lifecycleToken = 0;
   private unsubscribeMidiOutputs: (() => void) | null = null;
   private lastSyncedMidiOutputId: string | null = null;
+  private fpsListener: ((fps: number | null) => void) | null = null;
+
+  private cachedMenuDom: MenuDomGeometry = {
+    targets: [],
+    menuBounds: null,
+    elementsById: new Map(),
+  };
+  private cachedCanvasRect: DOMRect | null = null;
+  private cachedOverlayRect: DOMRect | null = null;
+  private menuDomDirty = true;
+  private lastMenuDomRefreshMs = Number.NEGATIVE_INFINITY;
+  private layoutObserver: MutationObserver | null = null;
+  private resizeListenerAttached = false;
+
+  private lastFrameMs: number | null = null;
+  private lastFpsReportMs = Number.NEGATIVE_INFINITY;
+  private smoothedFps = 0;
+  private lastReportedFps: number | null = null;
 
   private activePianoBox: PianoBox = { ...DEFAULT_PIANO_BOX };
   private lastStorePianoBox: PianoBox | null = null;
@@ -205,6 +227,7 @@ export class AirPianoLoop {
     this.audioEngine = deps.audioEngine ?? new AudioEngine();
     this.midiController = deps.midiController ?? new MidiController();
     this.mediaRecorder = deps.mediaRecorder ?? new LocalMediaRecorder();
+    this.fpsListener = deps.onFpsChange ?? null;
 
     this.audioEngine.setStatusListener((status) => {
       usePianoStore.getState().setSamplerStatus(status);
@@ -264,8 +287,13 @@ export class AirPianoLoop {
     this.ctx = ctx;
     this.cursorCanvas = cursorCanvas;
     this.cursorCtx = cursorCanvas ? cursorCanvas.getContext('2d') : null;
+    this.attachLayoutCacheListeners(canvas);
     this.running = true;
     this.rafId = window.requestAnimationFrame(this.tick);
+  }
+
+  setFpsListener(listener: ((fps: number | null) => void) | null): void {
+    this.fpsListener = listener;
   }
 
   async connectMidi(): Promise<MidiOutputInfo[]> {
@@ -334,6 +362,21 @@ export class AirPianoLoop {
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+
+    this.detachLayoutCacheListeners();
+    this.cachedMenuDom = { targets: [], menuBounds: null, elementsById: new Map() };
+    this.cachedCanvasRect = null;
+    this.cachedOverlayRect = null;
+    this.menuDomDirty = true;
+    this.lastMenuDomRefreshMs = Number.NEGATIVE_INFINITY;
+
+    this.lastFrameMs = null;
+    this.lastFpsReportMs = Number.NEGATIVE_INFINITY;
+    this.smoothedFps = 0;
+    if (this.lastReportedFps !== null) {
+      this.lastReportedFps = null;
+      this.fpsListener?.(null);
     }
 
     this.mediaRecorder.dispose();
@@ -421,10 +464,111 @@ export class AirPianoLoop {
     this.lastScaleType = config.scaleType;
   }
 
+  private readonly handleLayoutInvalidation = (): void => {
+    this.menuDomDirty = true;
+  };
+
+  private attachLayoutCacheListeners(canvas: HTMLCanvasElement): void {
+    this.detachLayoutCacheListeners();
+    this.menuDomDirty = true;
+    this.lastMenuDomRefreshMs = Number.NEGATIVE_INFINITY;
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', this.handleLayoutInvalidation);
+      this.resizeListenerAttached = true;
+    }
+
+    if (typeof MutationObserver !== 'undefined') {
+      const observeRoot =
+        canvas.parentElement ?? (typeof document !== 'undefined' ? document.body : null);
+      if (observeRoot) {
+        this.layoutObserver = new MutationObserver(this.handleLayoutInvalidation);
+        this.layoutObserver.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['disabled', 'aria-disabled', 'data-gesture-id', 'data-gesture-menu'],
+        });
+      }
+    }
+  }
+
+  private detachLayoutCacheListeners(): void {
+    if (this.resizeListenerAttached && typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.handleLayoutInvalidation);
+      this.resizeListenerAttached = false;
+    }
+
+    if (this.layoutObserver) {
+      this.layoutObserver.disconnect();
+      this.layoutObserver = null;
+    }
+  }
+
+  private getMenuLayoutSnapshot(nowMs: number): {
+    canvasRect: DOMRect;
+    overlayRect: DOMRect;
+    menuDom: MenuDomGeometry;
+  } | null {
+    if (!this.canvas) {
+      return null;
+    }
+
+    if (
+      this.menuDomDirty ||
+      !this.cachedCanvasRect ||
+      nowMs - this.lastMenuDomRefreshMs >= MENU_GEOMETRY_CACHE_TTL_MS
+    ) {
+      const canvasRect = this.canvas.getBoundingClientRect();
+      const overlayRect = this.cursorCanvas
+        ? this.cursorCanvas.getBoundingClientRect()
+        : canvasRect;
+      this.cachedCanvasRect = canvasRect;
+      this.cachedOverlayRect = overlayRect;
+      this.cachedMenuDom = collectMenuDomGeometry();
+      this.lastMenuDomRefreshMs = nowMs;
+      this.menuDomDirty = false;
+    }
+
+    return {
+      canvasRect: this.cachedCanvasRect,
+      overlayRect: this.cachedOverlayRect ?? this.cachedCanvasRect,
+      menuDom: this.cachedMenuDom,
+    };
+  }
+
+  private updateFpsMetrics(nowMs: number): void {
+    if (this.lastFrameMs !== null) {
+      const dtMs = nowMs - this.lastFrameMs;
+      if (dtMs > 0 && dtMs < 1000) {
+        const instantFps = 1000 / dtMs;
+        this.smoothedFps =
+          this.smoothedFps === 0
+            ? instantFps
+            : this.smoothedFps * (1 - FPS_EMA_ALPHA) + instantFps * FPS_EMA_ALPHA;
+
+        if (nowMs - this.lastFpsReportMs >= FPS_REPORT_INTERVAL_MS) {
+          this.lastFpsReportMs = nowMs;
+          const rounded = Math.max(1, Math.round(this.smoothedFps));
+          if (rounded !== this.lastReportedFps) {
+            this.lastReportedFps = rounded;
+            this.fpsListener?.(rounded);
+          }
+        }
+      }
+    } else {
+      this.lastFpsReportMs = nowMs;
+    }
+
+    this.lastFrameMs = nowMs;
+  }
+
   private readonly tick = (nowMs: number): void => {
     if (!this.running || !this.canvas || !this.ctx) {
       return;
     }
+
+    this.updateFpsMetrics(nowMs);
 
     const { cssWidth, cssHeight } = syncCanvasResolution(this.canvas, this.ctx);
     const cursorSurface =
@@ -518,25 +662,23 @@ export class AirPianoLoop {
       this.ensureLayoutUpToDate(config);
       this.ensureScaleUpToDate(config);
 
-      const canvasRect = this.canvas.getBoundingClientRect();
-      const overlayRect = this.cursorCanvas
-        ? this.cursorCanvas.getBoundingClientRect()
-        : canvasRect;
       const menuEnabled = config.menuGestureEnabled && !spatialResult.suppressTouch;
-      const menuDom = menuEnabled
-        ? collectMenuDomGeometry()
+      const layoutSnapshot = menuEnabled ? this.getMenuLayoutSnapshot(nowMs) : null;
+      const menuDom = layoutSnapshot
+        ? layoutSnapshot.menuDom
         : { targets: [], menuBounds: null, elementsById: new Map<string, HTMLElement>() };
 
-      const viewportHands: HandLandmarksInput[] = menuEnabled
-        ? projectedHands.map((hand) => ({
-            id: hand.id,
-            landmarks: hand.landmarks.map((point) => ({
-              x: canvasRect.left + point.x * canvasRect.width,
-              y: canvasRect.top + point.y * canvasRect.height,
-              z: point.z,
-            })),
-          }))
-        : [];
+      const viewportHands: HandLandmarksInput[] =
+        menuEnabled && layoutSnapshot
+          ? projectedHands.map((hand) => ({
+              id: hand.id,
+              landmarks: hand.landmarks.map((point) => ({
+                x: layoutSnapshot.canvasRect.left + point.x * layoutSnapshot.canvasRect.width,
+                y: layoutSnapshot.canvasRect.top + point.y * layoutSnapshot.canvasRect.height,
+                z: point.z,
+              })),
+            }))
+          : [];
 
       const menuResult = this.menuGestureController.update({
         hands: viewportHands,
@@ -547,9 +689,9 @@ export class AirPianoLoop {
         spatialGestureActive: spatialResult.suppressTouch,
       });
 
-      if (menuResult.isOverMenu && menuResult.cursor) {
-        const localX = menuResult.cursor.x - overlayRect.left;
-        const localY = menuResult.cursor.y - overlayRect.top;
+      if (menuResult.isOverMenu && menuResult.cursor && layoutSnapshot) {
+        const localX = menuResult.cursor.x - layoutSnapshot.overlayRect.left;
+        const localY = menuResult.cursor.y - layoutSnapshot.overlayRect.top;
 
         this.lastMenuCursor = {
           x: localX,
@@ -567,6 +709,7 @@ export class AirPianoLoop {
           };
           const targetElement = menuDom.elementsById.get(menuResult.triggeredTargetId);
           targetElement?.click();
+          this.menuDomDirty = true;
         }
       } else {
         this.lastMenuCursor = null;

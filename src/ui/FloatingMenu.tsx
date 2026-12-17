@@ -23,6 +23,7 @@ interface FloatingMenuProps {
   onConnectMidi: () => void;
   recordingNotice: string | null;
   midiNotice: string | null;
+  fps?: number | null;
 }
 
 const PRESET_OPTIONS: ReadonlyArray<{ id: PianoPreset; label: string }> = [
@@ -110,6 +111,7 @@ export function FloatingMenu({
   onConnectMidi,
   recordingNotice,
   midiNotice,
+  fps = null,
 }: FloatingMenuProps) {
   const [expanded, setExpanded] = useState(true);
 
@@ -206,6 +208,11 @@ export function FloatingMenu({
             <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-200">
               {rangeLabel}
             </span>
+            {!isRecording && fps !== null && (
+              <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                {fps} FPS
+              </span>
+            )}
             {activeScaleLabel && (
               <span className="rounded-full border border-sky-400/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-200">
                 Escala: {activeScaleLabel}
