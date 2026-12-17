@@ -11,7 +11,7 @@ import {
 } from '@/core/gestures';
 import { DEFAULT_PIANO_BOX, type PianoBox } from '@/core/piano';
 
-type PinchPosture = 'ok' | 'curledOthers' | 'nonPinch';
+type PinchPosture = 'ok' | 'curledOthers' | 'curledPinky' | 'clusteredOnPinch' | 'nonPinch';
 
 interface OkHandSpec {
   id: string;
@@ -78,7 +78,17 @@ function createOkHand(spec: OkHandSpec): HandLandmarksInput {
   for (const [mcpIdx, pipIdx, tipIdx, mx, my, px, py, tx, ty] of fingerColumns) {
     landmarks[mcpIdx] = toWorld(mx, my);
     landmarks[pipIdx] = toWorld(px, py);
-    landmarks[tipIdx] = spec.posture === 'curledOthers' ? toWorld(mx, my + 0.15) : toWorld(tx, ty);
+    if (spec.posture === 'curledOthers') {
+      landmarks[tipIdx] = toWorld(mx, my + 0.15);
+    } else if (spec.posture === 'curledPinky' && tipIdx === 20) {
+      landmarks[tipIdx] = toWorld(mx, my + 0.15);
+    } else if (spec.posture === 'clusteredOnPinch') {
+      landmarks[mcpIdx] = toWorld(-0.3, 0.25);
+      landmarks[pipIdx] = toWorld(-0.32, -0.05);
+      landmarks[tipIdx] = toWorld(-0.33, -0.32);
+    } else {
+      landmarks[tipIdx] = toWorld(tx, ty);
+    }
   }
 
   return { id: spec.id, landmarks };
@@ -232,5 +242,77 @@ describe('SpatialGestureDetector', () => {
     const afterReset = detector.update(pinchPair, box, 50);
     expect(afterReset.doublePinch.active).toBe(false);
     expect(afterReset.suppressTouch).toBe(false);
+  });
+
+  it('activates OK-sign double pinch regardless of hand rotation (frontal, 90deg, and 180deg overhead)', () => {
+    for (const angle of [0, Math.PI / 2, Math.PI]) {
+      const detector = new SpatialGestureDetector();
+      const rotatedHands = [
+        createOkHand({
+          id: 'Left',
+          posture: 'ok',
+          pinchX: 0.25,
+          pinchY: 0.52,
+          rotationRad: angle,
+        }),
+        createOkHand({
+          id: 'Right',
+          posture: 'ok',
+          pinchX: 0.75,
+          pinchY: 0.52,
+          rotationRad: angle,
+        }),
+      ];
+
+      detector.update(rotatedHands, DEFAULT_PIANO_BOX, 0);
+      const active = detector.update(
+        rotatedHands,
+        DEFAULT_PIANO_BOX,
+        DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS,
+      );
+      expect(active.doublePinch.active).toBe(true);
+      expect(active.suppressTouch).toBe(true);
+      expect(active.doublePinch.midpoint?.x).toBeCloseTo(0.5, 5);
+      expect(active.doublePinch.midpoint?.y).toBeCloseTo(0.52, 5);
+    }
+  });
+
+  it('rejects double pinch when middle, ring, or pinky fingers are closed or clustered on the pinch point', () => {
+    const invalidPostures: PinchPosture[] = ['curledOthers', 'curledPinky', 'clusteredOnPinch'];
+
+    for (const invalidPosture of invalidPostures) {
+      const detector = new SpatialGestureDetector();
+      const leftOk = createOkHand({ id: 'Left', posture: 'ok', pinchX: 0.28, pinchY: 0.55 });
+      const rightInvalid = createOkHand({
+        id: 'Right',
+        posture: invalidPosture,
+        pinchX: 0.72,
+        pinchY: 0.55,
+      });
+
+      const bothInvalid = [
+        createOkHand({ id: 'Left', posture: invalidPosture, pinchX: 0.28, pinchY: 0.55 }),
+        rightInvalid,
+      ];
+
+      detector.update(bothInvalid, DEFAULT_PIANO_BOX, 0);
+      const resBoth = detector.update(
+        bothInvalid,
+        DEFAULT_PIANO_BOX,
+        DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS + 100,
+      );
+      expect(resBoth.doublePinch.active).toBe(false);
+      expect(resBoth.suppressTouch).toBe(false);
+
+      // Even if one hand forms OK and the other hand has one curled/clustered finger, stays inactive
+      detector.update([leftOk, rightInvalid], DEFAULT_PIANO_BOX, 300);
+      const resMixed = detector.update(
+        [leftOk, rightInvalid],
+        DEFAULT_PIANO_BOX,
+        300 + DEFAULT_DOUBLE_PINCH_DEBOUNCE_MS + 100,
+      );
+      expect(resMixed.doublePinch.active).toBe(false);
+      expect(resMixed.suppressTouch).toBe(false);
+    }
   });
 });
