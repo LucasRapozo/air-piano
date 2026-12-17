@@ -3,9 +3,12 @@ import { DEFAULT_PIANO_BOX } from '@/core/piano';
 import {
   DEFAULT_PIANO_CONFIG,
   MAX_BASE_OCTAVE,
+  MAX_REVERB_WET,
   MAX_TOUCH_SENSITIVITY,
   MIN_BASE_OCTAVE,
+  MIN_REVERB_WET,
   MIN_TOUCH_SENSITIVITY,
+  type NumOctaves,
   usePianoStore,
 } from '@/store/usePianoStore';
 
@@ -21,9 +24,13 @@ describe('usePianoStore', () => {
     expect(state.numOctaves).toBe(2);
     expect(state.preset).toBe('classic');
     expect(state.reverbOn).toBe(true);
+    expect(state.reverbWet).toBe(0.35);
     expect(state.invertKeys).toBe(false);
     expect(state.mirrorCamera).toBe(true);
     expect(state.touchSensitivity).toBe(0.35);
+    expect(state.theme).toBe('ocean');
+    expect(state.samplerStatus).toBe('idle');
+    expect(state.menuGestureEnabled).toBe(true);
     expect(state.pianoBox).toEqual(DEFAULT_PIANO_BOX);
   });
 
@@ -55,10 +62,19 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().baseOctave).toBe(MAX_BASE_OCTAVE - 1);
   });
 
-  it('updates octave count and sound preset', () => {
+  it('updates and clamps octave count and updates sound preset', () => {
     const { setNumOctaves, setPreset } = usePianoStore.getState();
 
     setNumOctaves(1);
+    expect(usePianoStore.getState().numOctaves).toBe(1);
+
+    setNumOctaves(5 as NumOctaves);
+    expect(usePianoStore.getState().numOctaves).toBe(2);
+
+    setNumOctaves(0 as NumOctaves);
+    expect(usePianoStore.getState().numOctaves).toBe(1);
+
+    setNumOctaves(Number.NaN as NumOctaves);
     expect(usePianoStore.getState().numOctaves).toBe(1);
 
     setPreset('electric');
@@ -76,6 +92,8 @@ describe('usePianoStore', () => {
       toggleInvertKeys,
       setMirrorCamera,
       toggleMirrorCamera,
+      setMenuGestureEnabled,
+      toggleMenuGestureEnabled,
     } = usePianoStore.getState();
 
     setReverbOn(false);
@@ -92,10 +110,36 @@ describe('usePianoStore', () => {
     expect(usePianoStore.getState().mirrorCamera).toBe(false);
     toggleMirrorCamera();
     expect(usePianoStore.getState().mirrorCamera).toBe(true);
+
+    setMenuGestureEnabled(false);
+    expect(usePianoStore.getState().menuGestureEnabled).toBe(false);
+    toggleMenuGestureEnabled();
+    expect(usePianoStore.getState().menuGestureEnabled).toBe(true);
   });
 
-  it('updates and clamps touchSensitivity while ignoring non-finite values', () => {
-    const { setTouchSensitivity } = usePianoStore.getState();
+  it('updates and clamps reverbWet, theme, samplerStatus, and touchSensitivity', () => {
+    const { setReverbWet, setTheme, setSamplerStatus, setTouchSensitivity } =
+      usePianoStore.getState();
+
+    setReverbWet(0.65);
+    expect(usePianoStore.getState().reverbWet).toBe(0.65);
+
+    setReverbWet(-0.4);
+    expect(usePianoStore.getState().reverbWet).toBe(MIN_REVERB_WET);
+
+    setReverbWet(1.8);
+    expect(usePianoStore.getState().reverbWet).toBe(MAX_REVERB_WET);
+
+    setReverbWet(Number.NaN);
+    expect(usePianoStore.getState().reverbWet).toBe(MAX_REVERB_WET);
+
+    setTheme('violet');
+    expect(usePianoStore.getState().theme).toBe('violet');
+
+    setSamplerStatus('loading');
+    expect(usePianoStore.getState().samplerStatus).toBe('loading');
+    setSamplerStatus('ready');
+    expect(usePianoStore.getState().samplerStatus).toBe('ready');
 
     setTouchSensitivity(0.6);
     expect(usePianoStore.getState().touchSensitivity).toBe(0.6);
@@ -127,7 +171,6 @@ describe('usePianoStore', () => {
       h: 0.24,
     });
 
-    // Out-of-bounds and non-finite inputs are clamped cleanly
     setPianoBox({ cx: 0.99, cy: -0.2, w: 0.5, h: 0.3 });
     expect(usePianoStore.getState().pianoBox).toEqual({
       cx: 0.75,
@@ -153,9 +196,13 @@ describe('usePianoStore', () => {
     store.setNumOctaves(1);
     store.setPreset('synth');
     store.setReverbOn(false);
+    store.setReverbWet(0.9);
     store.setInvertKeys(true);
     store.setMirrorCamera(false);
     store.setTouchSensitivity(0.8);
+    store.setTheme('emerald');
+    store.setSamplerStatus('fallback');
+    store.setMenuGestureEnabled(false);
     store.setPianoBox({ cx: 0.4, cy: 0.5, w: 0.5, h: 0.2 });
 
     store.resetConfig();
@@ -166,9 +213,13 @@ describe('usePianoStore', () => {
       numOctaves: resetState.numOctaves,
       preset: resetState.preset,
       reverbOn: resetState.reverbOn,
+      reverbWet: resetState.reverbWet,
       invertKeys: resetState.invertKeys,
       mirrorCamera: resetState.mirrorCamera,
       touchSensitivity: resetState.touchSensitivity,
+      theme: resetState.theme,
+      samplerStatus: resetState.samplerStatus,
+      menuGestureEnabled: resetState.menuGestureEnabled,
       pianoBox: resetState.pianoBox,
     }).toEqual(DEFAULT_PIANO_CONFIG);
   });
