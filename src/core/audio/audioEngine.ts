@@ -1,4 +1,11 @@
 import * as Tone from 'tone';
+import {
+  PCM_CAPTURE_WORKLET_NAME,
+  loadPcmCaptureWorklet,
+  type AudioWorkletCapableContext,
+  type PcmCaptureHandle,
+  type PcmChunkPayload,
+} from './pcmCapture';
 
 export type AudioPreset = 'classic' | 'electric' | 'synth';
 
@@ -77,6 +84,8 @@ export class AudioEngine {
   private electricChorus: Tone.Chorus | null = null;
   private electricSynth: Tone.PolySynth<Tone.FMSynth> | null = null;
   private synthPad: Tone.PolySynth<Tone.Synth> | null = null;
+  private recordingTapCleanup: (() => void) | null = null;
+  private readonly keepAliveCleanups = new Set<() => void>();
 
   private samplerStatus: AudioSamplerStatus = 'idle';
   private samplerTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +114,197 @@ export class AudioEngine {
 
   getAudioStream(): MediaStream | null {
     return this.unlocked ? (this.streamDestination?.stream ?? null) : null;
+  }
+
+  getSampleRate(): number {
+    if (!this.unlocked) {
+      return 48_000;
+    }
+    try {
+      const rate = Tone.getContext().sampleRate;
+      return Number.isFinite(rate) && rate > 0 ? rate : 48_000;
+    } catch {
+      return 48_000;
+    }
+  }
+
+  async connectRecordingTap(
+    onChunk: (chunk: PcmChunkPayload) => void,
+  ): Promise<PcmCaptureHandle | null> {
+    if (!this.unlocked || !this.reverb) {
+      return null;
+    }
+
+    this.disconnectRecordingTap();
+    const token = this.lifecycleToken;
+
+    let context: ReturnType<typeof Tone.getContext>;
+    try {
+      context = Tone.getContext();
+    } catch {
+      return null;
+    }
+
+    const rawContext = context.rawContext as AudioWorkletCapableContext | undefined;
+    if (
+      !rawContext?.audioWorklet ||
+      typeof rawContext.audioWorklet.addModule !== 'function' ||
+      typeof context.createAudioWorkletNode !== 'function'
+    ) {
+      return null;
+    }
+
+    try {
+      await loadPcmCaptureWorklet(rawContext);
+    } catch {
+      return null;
+    }
+
+    if (token !== this.lifecycleToken || !this.unlocked || !this.reverb) {
+      return null;
+    }
+
+    const reverb = this.reverb;
+    const workletNode = context.createAudioWorkletNode(PCM_CAPTURE_WORKLET_NAME, {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      outputChannelCount: [2],
+    });
+
+    let silentSinkGain: GainNode | null = null;
+    if (typeof context.createGain === 'function' && rawContext.destination) {
+      silentSinkGain = context.createGain();
+      silentSinkGain.gain.value = 0;
+      workletNode.connect(silentSinkGain);
+      silentSinkGain.connect(rawContext.destination);
+    }
+
+    workletNode.port.onmessage = (event: MessageEvent<unknown>) => {
+      const data = event.data as Partial<PcmChunkPayload> | null | undefined;
+      if (
+        data &&
+        data.planar instanceof Float32Array &&
+        typeof data.numberOfFrames === 'number' &&
+        typeof data.sampleRate === 'number' &&
+        typeof data.numberOfChannels === 'number'
+      ) {
+        onChunk({
+          planar: data.planar,
+          numberOfFrames: data.numberOfFrames,
+          sampleRate: data.sampleRate,
+          numberOfChannels: data.numberOfChannels,
+        });
+      }
+    };
+
+    reverb.connect(workletNode as unknown as AudioNode);
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) {
+        return;
+      }
+      cleaned = true;
+      if (this.recordingTapCleanup === cleanup) {
+        this.recordingTapCleanup = null;
+      }
+      try {
+        workletNode.port.onmessage = null;
+      } catch {
+        // Ignore closed MessagePort errors
+      }
+      try {
+        reverb.disconnect(workletNode as unknown as AudioNode);
+      } catch {
+        // Ignore disconnect errors if reverb already disposed
+      }
+      try {
+        workletNode.disconnect();
+      } catch {
+        // Ignore already-disconnected worklet errors
+      }
+      if (silentSinkGain) {
+        try {
+          silentSinkGain.disconnect();
+        } catch {
+          // Ignore gain disconnect errors
+        }
+      }
+    };
+
+    this.recordingTapCleanup = cleanup;
+
+    return {
+      sampleRate: this.getSampleRate(),
+      numberOfChannels: 2,
+      disconnect: cleanup,
+    };
+  }
+
+  disconnectRecordingTap(): void {
+    this.recordingTapCleanup?.();
+    this.recordingTapCleanup = null;
+  }
+
+  startStreamKeepAlive(): () => void {
+    if (!this.unlocked || !this.streamDestination) {
+      return () => undefined;
+    }
+
+    let context: ReturnType<typeof Tone.getContext>;
+    try {
+      context = Tone.getContext();
+    } catch {
+      return () => undefined;
+    }
+
+    if (
+      typeof context.createOscillator !== 'function' ||
+      typeof context.createGain !== 'function'
+    ) {
+      return () => undefined;
+    }
+
+    try {
+      const osc = context.createOscillator();
+      const gain = context.createGain();
+      osc.frequency.value = 20;
+      gain.gain.value = 0.00001;
+      osc.connect(gain);
+      gain.connect(this.streamDestination);
+      osc.start();
+
+      let stopped = false;
+      const stop = () => {
+        if (stopped) {
+          return;
+        }
+        stopped = true;
+        this.keepAliveCleanups.delete(stop);
+        try {
+          osc.stop();
+        } catch {
+          // Ignore already-stopped oscillator
+        }
+        try {
+          osc.disconnect();
+        } catch {
+          // Ignore oscillator disconnect error
+        }
+        try {
+          gain.disconnect();
+        } catch {
+          // Ignore gain disconnect error
+        }
+      };
+
+      this.keepAliveCleanups.add(stop);
+      return stop;
+    } catch {
+      return () => undefined;
+    }
   }
 
   async unlock(): Promise<void> {
@@ -275,6 +475,11 @@ export class AudioEngine {
     this.lifecycleToken += 1;
     this.unlocked = false;
     this.clearSamplerTimeout();
+    this.disconnectRecordingTap();
+    for (const stopKeepAlive of [...this.keepAliveCleanups]) {
+      stopKeepAlive();
+    }
+    this.keepAliveCleanups.clear();
 
     if (this.classicSampler) {
       this.classicSampler.releaseAll();

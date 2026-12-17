@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AudioEngine, type AudioSamplerStatus } from '@/core/audio';
+import {
+  AudioEngine,
+  PCM_CAPTURE_WORKLET_NAME,
+  loadPcmCaptureWorklet,
+  type AudioSamplerStatus,
+  type PcmChunkPayload,
+} from '@/core/audio';
 
 const toneMocks = vi.hoisted(() => {
   class MockSynth {}
@@ -31,6 +37,35 @@ const toneMocks = vi.hoisted(() => {
   interface MockStreamDestination {
     stream: MediaStream;
     disconnect: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockWorkletNode {
+    port: {
+      onmessage: ((event: MessageEvent<unknown>) => void) | null;
+    };
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockWebAudioGain {
+    gain: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockOscillator {
+    frequency: { value: number };
+    connect: ReturnType<typeof vi.fn>;
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }
+
+  interface MockRawAudioContext {
+    destination: AudioNode;
+    audioWorklet?: {
+      addModule: ReturnType<typeof vi.fn<(url: string) => Promise<void>>>;
+    };
   }
 
   interface MockPolySynthInstance {
@@ -65,6 +100,11 @@ const toneMocks = vi.hoisted(() => {
     chorusInstances: [] as MockChorusInstance[],
     polySynthInstances: [] as MockPolySynthInstance[],
     samplerInstances: [] as MockSamplerInstance[],
+    workletNodes: [] as MockWorkletNode[],
+    webAudioGains: [] as MockWebAudioGain[],
+    oscillators: [] as MockOscillator[],
+    rawContext: null as MockRawAudioContext | null,
+    workletEnabled: true,
     throwOnSamplerTrigger: false,
     reset() {
       this.start.mockClear();
@@ -74,6 +114,11 @@ const toneMocks = vi.hoisted(() => {
       this.chorusInstances.length = 0;
       this.polySynthInstances.length = 0;
       this.samplerInstances.length = 0;
+      this.workletNodes.length = 0;
+      this.webAudioGains.length = 0;
+      this.oscillators.length = 0;
+      this.rawContext = null;
+      this.workletEnabled = true;
       this.throwOnSamplerTrigger = false;
     },
   };
@@ -91,7 +136,22 @@ const toneMocks = vi.hoisted(() => {
   }
 
   function createMockContext() {
+    if (!state.rawContext) {
+      state.rawContext = {
+        destination: { kind: 'mock-destination' } as unknown as AudioNode,
+        ...(state.workletEnabled
+          ? {
+              audioWorklet: {
+                addModule: vi.fn(async () => undefined),
+              },
+            }
+          : {}),
+      };
+    }
+
     return {
+      sampleRate: 48_000,
+      rawContext: state.rawContext,
       createMediaStreamDestination: vi.fn(() => {
         const dest: MockStreamDestination = {
           stream: { id: `mock-stream-${state.streamDestinations.length + 1}` } as MediaStream,
@@ -99,6 +159,39 @@ const toneMocks = vi.hoisted(() => {
         };
         state.streamDestinations.push(dest);
         return dest;
+      }),
+      ...(state.workletEnabled
+        ? {
+            createAudioWorkletNode: vi.fn(() => {
+              const node: MockWorkletNode = {
+                port: { onmessage: null },
+                connect: vi.fn(),
+                disconnect: vi.fn(),
+              };
+              state.workletNodes.push(node);
+              return node;
+            }),
+          }
+        : {}),
+      createGain: vi.fn(() => {
+        const gainNode: MockWebAudioGain = {
+          gain: { value: 1 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        state.webAudioGains.push(gainNode);
+        return gainNode;
+      }),
+      createOscillator: vi.fn(() => {
+        const osc: MockOscillator = {
+          frequency: { value: 440 },
+          connect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        state.oscillators.push(osc);
+        return osc;
       }),
     };
   }
@@ -435,5 +528,99 @@ describe('AudioEngine', () => {
     expect(toneMocks.state.samplerInstances[0]?.dispose).toHaveBeenCalledTimes(1);
     expect(toneMocks.state.chorusInstances[0]?.dispose).toHaveBeenCalledTimes(1);
     expect(toneMocks.state.reverbInstances[0]?.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('connects continuous PCM AudioWorklet tap, caches module loading, forwards chunks, and cleans up', async () => {
+    const engine = new AudioEngine();
+    expect(await engine.connectRecordingTap(vi.fn())).toBeNull();
+    expect(engine.getSampleRate()).toBe(48_000);
+
+    await engine.unlock();
+    const reverb = toneMocks.state.reverbInstances[0];
+    const chunks: PcmChunkPayload[] = [];
+
+    const handle = await engine.connectRecordingTap((chunk) => chunks.push(chunk));
+    expect(handle).not.toBeNull();
+    expect(handle?.sampleRate).toBe(48_000);
+    expect(handle?.numberOfChannels).toBe(2);
+
+    const workletNode = toneMocks.state.workletNodes[0];
+    const silentGain = toneMocks.state.webAudioGains[0];
+    expect(toneMocks.state.rawContext?.audioWorklet?.addModule).toHaveBeenCalledTimes(1);
+    expect(workletNode).toBeDefined();
+    expect(reverb?.connect).toHaveBeenCalledWith(workletNode);
+    expect(workletNode?.connect).toHaveBeenCalledWith(silentGain);
+    expect(silentGain?.gain.value).toBe(0);
+    expect(silentGain?.connect).toHaveBeenCalledWith(toneMocks.state.rawContext?.destination);
+
+    // Loading module a second time on the same rawContext uses the WeakMap cache
+    if (toneMocks.state.rawContext) {
+      await loadPcmCaptureWorklet(toneMocks.state.rawContext);
+      expect(toneMocks.state.rawContext.audioWorklet?.addModule).toHaveBeenCalledTimes(1);
+    }
+
+    const planar = new Float32Array(4096);
+    planar[0] = 0.25;
+    workletNode?.port.onmessage?.({
+      data: {
+        planar,
+        numberOfFrames: 2048,
+        sampleRate: 48_000,
+        numberOfChannels: 2,
+      },
+    } as MessageEvent<unknown>);
+
+    // Non-PCM messages are safely ignored
+    workletNode?.port.onmessage?.({ data: { unexpected: true } } as MessageEvent<unknown>);
+
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.planar).toBe(planar);
+    expect(chunks[0]?.numberOfFrames).toBe(2048);
+
+    // Disconnect tears down node cleanly and ignores duplicate disconnect
+    handle?.disconnect();
+    handle?.disconnect();
+    expect(workletNode?.port.onmessage).toBeNull();
+    expect(workletNode?.disconnect).toHaveBeenCalledTimes(1);
+    expect(silentGain?.disconnect).toHaveBeenCalledTimes(1);
+    expect(PCM_CAPTURE_WORKLET_NAME).toBe('air-piano-pcm-capture');
+
+    // Graceful null return when AudioWorklet is unsupported
+    toneMocks.state.workletEnabled = false;
+    toneMocks.state.rawContext = null;
+    expect(await engine.connectRecordingTap(vi.fn())).toBeNull();
+
+    engine.dispose();
+  });
+
+  it('starts and cleans up inaudible stream keep-alive oscillator for MediaRecorder fallback', async () => {
+    const engine = new AudioEngine();
+    const idleStop = engine.startStreamKeepAlive();
+    expect(idleStop()).toBeUndefined();
+
+    await engine.unlock();
+    const stopKeepAlive = engine.startStreamKeepAlive();
+
+    const osc = toneMocks.state.oscillators[0];
+    const gain = toneMocks.state.webAudioGains[0];
+    const streamDest = toneMocks.state.streamDestinations[0];
+
+    expect(osc?.frequency.value).toBe(20);
+    expect(gain?.gain.value).toBe(0.00001);
+    expect(osc?.connect).toHaveBeenCalledWith(gain);
+    expect(gain?.connect).toHaveBeenCalledWith(streamDest);
+    expect(osc?.start).toHaveBeenCalledTimes(1);
+
+    stopKeepAlive();
+    stopKeepAlive();
+    expect(osc?.stop).toHaveBeenCalledTimes(1);
+    expect(osc?.disconnect).toHaveBeenCalledTimes(1);
+    expect(gain?.disconnect).toHaveBeenCalledTimes(1);
+
+    // Also cleans up any still-active keep-alive inside dispose()
+    engine.startStreamKeepAlive();
+    const secondOsc = toneMocks.state.oscillators[1];
+    engine.dispose();
+    expect(secondOsc?.stop).toHaveBeenCalledTimes(1);
   });
 });
